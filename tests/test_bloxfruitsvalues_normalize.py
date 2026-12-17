@@ -20,7 +20,7 @@ def test_build_listing_bfv_resolves_give_and_want_with_count_expansion() -> None
     assert listing.source == "bloxfruitsvalues"
     assert [i.name for i in listing.give] == ["Kitsune"]
     assert [i.name for i in listing.want] == ["Yeti", "Yeti"]  # count=2 expanded
-    assert listing.url == "https://bloxfruitsvalues.com/trading/bfv-open-trade"
+    assert listing.url == "https://bloxfruitsvalues.com/trades/bfv-open-trade"
     assert listing.calculator_url is None
     assert listing.give[0].values == {"bloxfruitsvalues": 680_000_000}
 

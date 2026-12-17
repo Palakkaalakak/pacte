@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 TRADING_URL_BASE = "https://www.gamersberg.com/blox-fruits/trading"
 CALCULATOR_URL_BASE = "https://www.gamersberg.com/blox-fruits/calculator"
-BFV_TRADING_URL_BASE = "https://bloxfruitsvalues.com/trading"
+BFV_TRADING_URL_BASE = "https://bloxfruitsvalues.com/trades"
 
 
 def _resolve_items(ids: list[int], catalog: Catalog) -> list:

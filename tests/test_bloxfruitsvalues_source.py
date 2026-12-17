@@ -18,7 +18,7 @@ def test_fetch_listings_raw_skips_item_that_fails_and_keeps_the_rest(
 ) -> None:
     def fake_fetch_for_name(name: str) -> list[dict]:
         if name == "Broken Item":
-            request = httpx.Request("GET", "https://bloxfruitsvalues.com/api/v1/tradeads/bloxfruits/all")
+            request = httpx.Request("GET", "https://bloxfruitsvalues.com/api/v2/games/bloxfruits/listings")
             response = httpx.Response(500, request=request)
             raise httpx.HTTPStatusError("server error 500", request=request, response=response)
         return [{"id": f"trade-{name}"}]
@@ -41,7 +41,7 @@ def test_fetch_listings_raw_calls_on_item_done_for_every_item_including_failures
 ) -> None:
     def fake_fetch_for_name(name: str) -> list[dict]:
         if name == "Broken Item":
-            request = httpx.Request("GET", "https://bloxfruitsvalues.com/api/v1/tradeads/bloxfruits/all")
+            request = httpx.Request("GET", "https://bloxfruitsvalues.com/api/v2/games/bloxfruits/listings")
             response = httpx.Response(500, request=request)
             raise httpx.HTTPStatusError("server error 500", request=request, response=response)
         return [{"id": f"trade-{name}"}]

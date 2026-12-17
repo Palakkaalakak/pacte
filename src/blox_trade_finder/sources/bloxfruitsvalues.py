@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
@@ -16,8 +17,13 @@ from blox_trade_finder.sources.base import TradeSource
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://bloxfruitsvalues.com"
-REFERER = "https://bloxfruitsvalues.com/trading"
+REFERER = "https://bloxfruitsvalues.com/trades"
 GAME_TYPE = "bloxfruits"
+# Site v2 (Dec 2026): the v1 /api/v1/tradeads feed is gone. The only unauthenticated listing
+# endpoint is the newest page (max 50 ads); cursor pagination and server-side item filters are
+# behind the site's browser check, so we fetch the newest page and filter client-side.
+LISTINGS_PATH = f"/api/v2/games/{GAME_TYPE}/listings"
+V2_MAX_LIMIT = 50
 
 # This site hosts 200k+ trade ads across all its supported games — paging through
 # the full feed isn't feasible for a manual scan. Instead we run one server-side
@@ -38,12 +44,50 @@ def _slugify(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
+def _num(x) -> int:
+    try:
+        return int(float(x))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _adapt_item(it: dict) -> dict:
+    """v2 listing line item -> the v1 trade-ad item shape the normalizer understands."""
+    mid = _num(it.get("mid"))
+    meta = {"regValue": mid, "value": mid, "regDemand": it.get("demand") or 0, "regTrend": "unknown"}
+    if str(it.get("valueKey") or "").lower().startswith("permanent"):
+        meta["__fruitType"] = "permanent"
+    return {
+        "name": it.get("name") or "Unknown Item",
+        "count": it.get("quantity") or 1,
+        "itemId": it.get("entityId"),
+        "image": it.get("image"),
+        "metadata": meta,
+    }
+
+
+def adapt_listing(l: dict) -> dict:
+    """One v2 listing -> the v1 raw trade-ad dict (offered_items / requested_items / status ...)."""
+    poster = l.get("poster") or {}
+    return {
+        "id": l.get("id"),
+        "status": "active" if l.get("state", "live") == "live" else l.get("state"),
+        "created_at": l.get("listedAt") or l.get("postedAt"),
+        "expires_at": l.get("expiresAt"),
+        "user_username": poster.get("handle") or poster.get("name"),
+        "offered_items": [_adapt_item(i) for i in l.get("gives") or []],
+        "requested_items": [_adapt_item(i) for i in l.get("wants") or []],
+    }
+
+
 class BloxFruitsValuesSource(TradeSource):
     id = "bloxfruitsvalues"
     ttl_seconds = TTL_SECONDS
 
     def __init__(self, request_interval: float = 1.0, max_workers: int = MAX_WORKERS) -> None:
         self._max_workers = max_workers
+        self._memo: tuple[float, list[dict]] = (0.0, [])
+        self._memo_lock = threading.Lock()
         self._client = make_client(BASE_URL, REFERER)
         # Own rate limiter — independent of Gamersberg's, so scanning both
         # sites concurrently doesn't cross-throttle two unrelated hosts.
@@ -118,47 +162,39 @@ class BloxFruitsValuesSource(TradeSource):
         logger.info("bloxfruitsvalues: %d unique trade ads collected total", len(by_id))
         return list(by_id.values())
 
-    def fetch_latest_raw(self, page_size: int = 100) -> list[dict]:
-        """The site's own global newest-first feed (what its trading page polls): ONE request
-        returns the latest `page_size` ads across every item. `count=estimate` is essential —
-        without it the server tries to count 200k+ ads and answers 500. Fails fast (short
-        timeout, no retry) because the caller polls again within a second."""
+    def _fetch_newest(self, timeout: float | None = None, **kw) -> list[dict]:
+        # One request serves every inventory item of a scan: share the page for a few seconds.
+        with self._memo_lock:
+            at, ads = self._memo
+            if ads and time.time() - at < 5:
+                return ads
+            ads = self._fetch_newest_uncached(timeout, **kw)
+            self._memo = (time.time(), ads)
+            return ads
+
+    def _fetch_newest_uncached(self, timeout: float | None = None, **kw) -> list[dict]:
+        extra = {"timeout": timeout} if timeout else {}
         resp = request_with_retry(
-            self._client, "GET", f"/api/v1/tradeads/{GAME_TYPE}/all",
-            params={"page": 1, "pageSize": page_size, "count": "estimate"},
-            rate_limiter=self._rate_limiter, max_retries=1, backoff_base=0.0, timeout=4.0,
+            self._client, "GET", LISTINGS_PATH,
+            params={"sort": "newest", "limit": V2_MAX_LIMIT},
+            rate_limiter=self._rate_limiter, **kw, **extra,
         )
         resp.raise_for_status()
-        return resp.json().get("items") or []
+        return [adapt_listing(l) for l in resp.json().get("listings") or []]
+
+    def fetch_latest_raw(self, page_size: int = 100) -> list[dict]:
+        """The site's newest-first feed (max 50 ads per request on v2). Fails fast (short
+        timeout, no retry) because the caller polls again within a second."""
+        return self._fetch_newest(timeout=4.0, max_retries=1, backoff_base=0.0)[:page_size]
 
     def _fetch_for_name(self, name: str, max_pages: int | None = None, max_age_minutes: float | None = None) -> list[dict]:
-        results: list[dict] = []
-        page = 1
-        while page <= (max_pages or MAX_PAGES_PER_ITEM):
-            resp = request_with_retry(
-                self._client,
-                "GET",
-                f"/api/v1/tradeads/{GAME_TYPE}/all",
-                params={
-                    "page": page,
-                    # Newest-page polling only needs the latest handful of ads: a small page
-                    # is ~5x less data per request than the full 50.
-                    "pageSize": LIVE_PAGE_SIZE if max_pages == 1 else PAGE_SIZE,
-                    "filter": name, "scope": "wants",
-                },
-                rate_limiter=self._rate_limiter, **self._retry,
-            )
-            resp.raise_for_status()
-            body = resp.json()
-            items = body.get("items") or []
-            results.extend(items)
-            if page_is_too_old(items, "created_at", max_age_minutes):
-                break  # newest-first: the rest is older than anything we want
-            logger.debug(
-                "bloxfruitsvalues: '%s' page %d -> %d item(s), hasMore=%s, totalCount=%s",
-                name, page, len(items), body.get("hasMore"), body.get("totalCount"),
-            )
-            if not body.get("hasMore"):
-                break
-            page += 1
-        return results
+        """Newest ads whose requested side contains `name` (client-side filter, see LISTINGS_PATH)."""
+        want = name.lower()
+        out = []
+        for ad in self._fetch_newest(**self._retry):
+            for it in ad["requested_items"]:
+                n = it["name"].lower()
+                if n == want or n == f"permanent {want}" or f"permanent {n}" == want:
+                    out.append(ad)
+                    break
+        return out
