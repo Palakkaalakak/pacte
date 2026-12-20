@@ -75,13 +75,23 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", name.lower())
+
+
 def parse_bfv_item_page(page: str) -> dict | None:
-    """One bloxfruitsvalues.com item page (/bloxfruits/items/<slug>) -> {"reg", "perm", "reg_demand",
-    "perm_demand"}, or None if the page shows no value (a missing item or a browser-check page)."""
-    reg = 0
-    m = re.search(r"is worth\s+" + _NUM_RE + r"\s+in Blox Fruits", page, re.I)
+    """One bloxfruitsvalues.com item page (/bloxfruits/items/<slug>) -> {"name", "reg", "perm",
+    "reg_demand", "perm_demand"}, or None if the page shows no value (a missing item or a
+    browser-check page). "name" is the item the page itself says it is about (from its title),
+    so callers can check they landed on the right item."""
+    title_name, reg = "", 0
+    m = re.search(r"<title[^>]*>\s*(.*?)\s+Value in Blox Fruits:\s*" + _NUM_RE, page, re.I | re.S)
     if m:
-        reg = _parse_value(m.group(1), m.group(2))
+        title_name, reg = _html.unescape(m.group(1)).strip(), _parse_value(m.group(2), m.group(3))
+    m = re.search(r"content=\"([^\"<>]{1,80}?) is worth\s+" + _NUM_RE + r"\s+in Blox Fruits", page, re.I)
+    if m:
+        title_name = title_name or _html.unescape(m.group(1)).strip()
+        reg = reg or _parse_value(m.group(2), m.group(3))
     text = _html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(
         r"<(script|style)\b.*?</\1>", " ", page, flags=re.S | re.I))))
     form = text[text.find("Every form"):][:600] if "Every form" in text else ""
@@ -97,7 +107,7 @@ def parse_bfv_item_page(page: str) -> dict | None:
         return None
     d = re.search(r"\bDemand\s+(\d+)\s*/\s*10\b", text)
     demand = int(d.group(1)) if d else None
-    return {"reg": reg, "perm": perm, "reg_demand": demand, "perm_demand": demand}
+    return {"name": title_name, "reg": reg, "perm": perm, "reg_demand": demand, "perm_demand": demand}
 
 
 _page_cache: dict[str, tuple[float, dict | None]] = {}
@@ -161,6 +171,10 @@ def fetch_bfv_item(name: str) -> dict | None:
             entry = parse_bfv_item_page(r.text)
             if entry is None:
                 status = "page had no value (likely the site's browser check)"
+            elif entry["name"] and _norm(entry["name"]) != _norm(name):
+                # Landed on another item (a redirect, or a slug the site uses for something else).
+                status = f"page is for {entry['name']}, not {name}"
+                entry = None
         break
     if status:
         logger.warning("bloxfruitsvalues item page %s: %s", slug, status)

@@ -73,6 +73,10 @@ def value_inventory(
         for site, m in (site_maps or {}).items():
             if m.get(key, 0) > 0:
                 merged_values[site] = m[key]
+        if basis == BFV:
+            # Only the site's own value page counts. Prices harvested from its trade ads (what
+            # posters' items were listed at) can be days old and differ from the site's value.
+            merged_values.pop(BFV, None)
         if table:
             bv, _ = bfv_value(name, table)
             if bv > 0:

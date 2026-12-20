@@ -82,3 +82,13 @@ def test_falls_back_when_chosen_source_has_no_number() -> None:
     # Another source chosen (here a site with no number for the item): use the other sources' mean.
     rows = value_inventory(Inventory(items=[InventoryEntry(name="Venom")]), _cat(), "bloxfruit", bfv_table={})
     assert rows[0].known and rows[0].note == "average of the other sites"
+
+
+def test_bfv_basis_ignores_prices_harvested_from_its_trade_ads() -> None:
+    rows = value_inventory(Inventory(items=[InventoryEntry(name="Venom")]), _cat(), "bloxfruitsvalues",
+                           site_maps={"bloxfruitsvalues": {"venom": 43}}, bfv_table={})
+    assert not rows[0].known and rows[0].unit == 0
+    table = {"venom": {"reg": 100, "perm": 0, "reg_demand": 6, "perm_demand": 6}}
+    rows = value_inventory(Inventory(items=[InventoryEntry(name="Venom")]), _cat(), "bloxfruitsvalues",
+                           site_maps={"bloxfruitsvalues": {"venom": 43}}, bfv_table=table)
+    assert rows[0].unit == 100

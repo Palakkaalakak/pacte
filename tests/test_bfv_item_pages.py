@@ -11,7 +11,7 @@ PAGE = """<html><head><meta name="description" content="Dough is worth 30M in Bl
 
 
 def test_parse_item_page_reads_regular_permanent_and_demand() -> None:
-    assert ref.parse_bfv_item_page(PAGE) == {"reg": 30_000_000, "perm": 2_370_000_000, "reg_demand": 10, "perm_demand": 10}
+    assert ref.parse_bfv_item_page(PAGE) == {"name": "Dough", "reg": 30_000_000, "perm": 2_370_000_000, "reg_demand": 10, "perm_demand": 10}
 
 
 def test_parse_item_page_without_value_is_none() -> None:
@@ -60,3 +60,23 @@ def test_blocked_page_reason_is_kept_for_the_app(monkeypatch) -> None:
     assert ref.bfv_value("Venom", ref.BfvPageTable()) == (0, None)
     assert ref.bfv_status("Venom") == "site answered HTTP 403"
     assert ref.bfv_status("Permanent Venom") == "site answered HTTP 403"
+
+
+SKIN = """<html><head><title>Yellow Lightning Value in Blox Fruits: 340M (December 2026)</title>
+<meta name="description" content="Yellow Lightning is worth 340M in Blox Fruits, updated 19 December 2026."></head>
+<body><p>Yellow Lightning is a Limited skin in Blox Fruits, worth 340M.</p>
+<div>Recent trades</div><div>Yellow Lightning Worth 340M</div><div>Hellfire Gas Worth 520M</div>
+<div>4 Dec: Regular 120M &rarr; 130M</div><div>Demand</div><div>10/10</div></body></html>"""
+
+
+def test_skin_page_uses_headline_value_not_trades_or_history() -> None:
+    e = ref.parse_bfv_item_page(SKIN)
+    assert e["name"] == "Yellow Lightning" and e["reg"] == 340_000_000 and e["perm"] == 0 and e["reg_demand"] == 10
+
+
+def test_page_for_another_item_is_rejected(monkeypatch) -> None:
+    monkeypatch.setattr(ref.httpx, "get", lambda url, **kw: httpx.Response(200, text=SKIN))
+    ref._page_cache.clear(); ref._page_status.clear(); ref._down.update(until=0.0, fails=0)
+    assert ref.bfv_value("Green Lightning", ref.BfvPageTable()) == (0, None)
+    assert ref.bfv_status("Green Lightning") == "page is for Yellow Lightning, not green lightning"
+    assert ref.bfv_value("Yellow Lightning", ref.BfvPageTable()) == (340_000_000, 10)
