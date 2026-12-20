@@ -7,7 +7,10 @@ profit, chains, arbitrage, gaps and account value all speak the same scale.
 """
 from __future__ import annotations
 
+import html as _html
 import logging
+import re
+import threading
 import time
 
 import httpx
@@ -57,9 +60,100 @@ _TABLE_TTL = 600
 _cache: dict = {"at": 0.0, "table": {}}
 
 
+_NUM_RE = r"(\d[\d,]*(?:\.\d+)?)\s*([KMBT]?)\b"
+_SUFFIX = {"": 1, "K": 1_000, "M": 1_000_000, "B": 1_000_000_000, "T": 1_000_000_000_000}
+
+
+def _parse_value(num: str, suffix: str) -> int:
+    try:
+        return int(float(num.replace(",", "")) * _SUFFIX[suffix.upper()])
+    except (ValueError, KeyError):
+        return 0
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def parse_bfv_item_page(page: str) -> dict | None:
+    """One bloxfruitsvalues.com item page (/bloxfruits/items/<slug>) -> {"reg", "perm", "reg_demand",
+    "perm_demand"}, or None if the page shows no value (a missing item or a browser-check page)."""
+    reg = 0
+    m = re.search(r"is worth\s+" + _NUM_RE + r"\s+in Blox Fruits", page, re.I)
+    if m:
+        reg = _parse_value(m.group(1), m.group(2))
+    text = _html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(
+        r"<(script|style)\b.*?</\1>", " ", page, flags=re.S | re.I))))
+    form = text[text.find("Every form"):][:600] if "Every form" in text else ""
+    perm = 0
+    if form:
+        r = re.search(r"\bRegular\s+" + _NUM_RE, form)
+        p = re.search(r"\bPermanent\s+" + _NUM_RE, form)
+        if r and not reg:
+            reg = _parse_value(r.group(1), r.group(2))
+        if p:
+            perm = _parse_value(p.group(1), p.group(2))
+    if not reg:
+        return None
+    d = re.search(r"\bDemand\s+(\d+)\s*/\s*10\b", text)
+    demand = int(d.group(1)) if d else None
+    return {"reg": reg, "perm": perm, "reg_demand": demand, "perm_demand": demand}
+
+
+_page_cache: dict[str, tuple[float, dict | None]] = {}
+_page_lock = threading.Lock()
+_down = {"until": 0.0}                 # after a network error, skip the site for a while instead of timing out per item
+
+
+def fetch_bfv_item(name: str) -> dict | None:
+    """bloxfruitsvalues.com's numbers for one item, read from its item page. Cached 10 minutes
+    (misses too); None if the site has no page or no value for it, never an exception."""
+    slug = _slug(name)
+    if not slug:
+        return None
+    with _page_lock:
+        hit = _page_cache.get(slug)
+    if hit and time.time() - hit[0] < _TABLE_TTL:
+        return hit[1]
+    if time.time() < _down["until"]:
+        return None
+    entry = None
+    try:
+        r = httpx.get(f"https://bloxfruitsvalues.com/bloxfruits/items/{slug}", headers={"user-agent": USER_AGENT},
+                      timeout=15.0, follow_redirects=True)
+        if r.status_code == 200:
+            entry = parse_bfv_item_page(r.text)
+            if entry is None:
+                logger.warning("bloxfruitsvalues: no value found on the %s item page", slug)
+    except Exception as exc:
+        logger.warning("bloxfruitsvalues item page %s unavailable: %s: %s", slug, type(exc).__name__, exc)
+        _down["until"] = time.time() + 120
+        return None                   # network error: not cached per item, the site is retried in 2 minutes
+    with _page_lock:
+        _page_cache[slug] = (time.time(), entry)
+    return entry
+
+
+class BfvPageTable(dict):
+    """Stand-in for the old value list (the site's v2 update, Dec 2026, removed /api/v1/items): looks each
+    item up on its own page the first time it's asked for. Always truthy, so callers use it."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get(self, key, default=None):
+        if key not in self:
+            entry = fetch_bfv_item(key)
+            if entry is None:
+                return default
+            self[key] = entry
+        return dict.get(self, key, default)
+
+
 def fetch_bfv_table(force: bool = False) -> dict[str, dict]:
-    """bloxfruitsvalues.com's whole value list: {name (lower): {"reg", "perm", "reg_demand", "perm_demand"}}.
-    Cached for 10 minutes; an empty dict (never an exception) if the site can't be reached."""
+    """bloxfruitsvalues.com's value list: {name (lower): {"reg", "perm", "reg_demand", "perm_demand"}}.
+    Tries the old whole-list API first; since the site's v2 update that is gone, so it falls back to a
+    table that reads each item's own page on demand. Cached for 10 minutes; never raises."""
     if not force and _cache["table"] and time.time() - _cache["at"] < _TABLE_TTL:
         return _cache["table"]
     try:
@@ -81,10 +175,12 @@ def fetch_bfv_table(force: bool = False) -> dict[str, dict]:
             }
         if table:
             _cache.update(at=time.time(), table=table)
-        return table
+            return table
     except Exception as exc:
-        logger.warning("bloxfruitsvalues value table unavailable: %s: %s", type(exc).__name__, exc)
-        return _cache["table"]
+        logger.info("bloxfruitsvalues value list API unavailable (%s), reading item pages instead", type(exc).__name__)
+    table = BfvPageTable()
+    _cache.update(at=time.time(), table=table)
+    return table
 
 
 def bfv_value(name: str, table: dict[str, dict]) -> tuple[int, int | None]:
