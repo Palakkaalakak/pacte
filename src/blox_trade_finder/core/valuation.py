@@ -81,6 +81,11 @@ def value_inventory(
             unit = _highest_adjusted(merged_values, cls, basis, inflation or {}, wide_inflation or {})
         else:
             unit = item_unit_value(merged_values, basis) if (item or merged_values) else 0
+        if unit <= 0 and any(v > 0 for v in merged_values.values()):
+            # The chosen source has no number for this item (e.g. bloxfruitsvalues' list is
+            # unreachable and no scanned ad mentions it): fall back to the mean of the sources
+            # that do price it, rather than counting a real item as 0.
+            unit = item_unit_value(merged_values, "average")
         if item is None and unit > 0:
             item = True  # priced by a site even though Gamersberg's catalog lacks the name
         if custom_values and name.strip().lower() in custom_values:

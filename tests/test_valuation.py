@@ -63,3 +63,10 @@ def test_highest_across_sites_inflation_adjusted() -> None:
     # too few shared items to measure a level -> no adjustment
     thin = {"Physical fruits": {"tradehub": (1.30, 2)}}
     assert value_inventory(inv, cat, HIGHEST_ADJUSTED, None, site_maps, thin, {}, bfv_table={})[0].unit == 130
+
+
+def test_falls_back_when_chosen_source_has_no_number() -> None:
+    # bloxfruitsvalues unreachable (empty table) and no scanned ad: use the other sources' mean.
+    rows = value_inventory(Inventory(items=[InventoryEntry(name="Venom")]), _cat(),
+                           "bloxfruitsvalues", bfv_table={})
+    assert rows[0].known and rows[0].total == 75
