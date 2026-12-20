@@ -986,10 +986,11 @@ with st.expander("💰 Account value"):
                     "Each": format_value(r.unit) if r.known else "?",
                     "Total": format_value(r.total) if r.known else "?",
                     "Share": f"{r.total / _total:.0%}" if _total and r.known else "",
+                    "Note": r.note,
                 } for r in _rows]),
                 use_container_width=True, hide_index=True,
             )
-            _unknown = [r.name for r in _rows if not r.known]
+            _unknown = [f"{r.name} ({r.note})" if r.note else r.name for r in _rows if not r.known]
             if _unknown:
                 st.warning("No value found for: " + ", ".join(_unknown) + " (counted as 0).")
 

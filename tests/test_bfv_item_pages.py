@@ -32,7 +32,7 @@ def test_page_table_fetches_on_demand_and_feeds_bfv_value(monkeypatch) -> None:
         return httpx.Response(404, text="not found")
 
     monkeypatch.setattr(ref.httpx, "get", fake_get)
-    ref._page_cache.clear(); ref._down["until"] = 0.0
+    ref._page_cache.clear(); ref._page_status.clear(); ref._down.update(until=0.0, fails=0)
     table = ref.BfvPageTable()
     assert table
     assert ref.bfv_value("Dough", table) == (30_000_000, 10)
@@ -52,3 +52,11 @@ def test_fetch_table_falls_back_to_item_pages_when_list_api_is_gone(monkeypatch)
 
     monkeypatch.setattr(ref.httpx, "Client", Dead)
     assert isinstance(ref.fetch_bfv_table(force=True), ref.BfvPageTable)
+
+
+def test_blocked_page_reason_is_kept_for_the_app(monkeypatch) -> None:
+    monkeypatch.setattr(ref.httpx, "get", lambda url, **kw: httpx.Response(403, text="denied"))
+    ref._page_cache.clear(); ref._page_status.clear(); ref._down.update(until=0.0, fails=0)
+    assert ref.bfv_value("Venom", ref.BfvPageTable()) == (0, None)
+    assert ref.bfv_status("Venom") == "site answered HTTP 403"
+    assert ref.bfv_status("Permanent Venom") == "site answered HTTP 403"

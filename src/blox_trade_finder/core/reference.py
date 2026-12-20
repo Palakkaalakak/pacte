@@ -101,13 +101,28 @@ def parse_bfv_item_page(page: str) -> dict | None:
 
 
 _page_cache: dict[str, tuple[float, dict | None]] = {}
+_page_status: dict[str, str] = {}      # slug -> why the last lookup gave no value ("" when it did)
 _page_lock = threading.Lock()
-_down = {"until": 0.0}                 # after a network error, skip the site for a while instead of timing out per item
+_down = {"until": 0.0, "fails": 0}     # 3 network errors in a row: skip the site for a minute
+_PAGE_HEADERS = {
+    "user-agent": USER_AGENT,
+    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "accept-language": "en-US,en;q=0.9",
+}
+
+
+def bfv_status(name: str) -> str:
+    """Why bloxfruitsvalues.com gave no value for `name` on the last try ("" = it did, or never tried)."""
+    lower = name.strip().lower()
+    base = lower[len("permanent "):] if lower.startswith("permanent ") else lower
+    with _page_lock:
+        return _page_status.get(_slug(base), "")
 
 
 def fetch_bfv_item(name: str) -> dict | None:
     """bloxfruitsvalues.com's numbers for one item, read from its item page. Cached 10 minutes
-    (misses too); None if the site has no page or no value for it, never an exception."""
+    (misses too); None if the site has no page or no value for it, never an exception.
+    The reason for a miss is kept for `bfv_status`, so the app can show it."""
     slug = _slug(name)
     if not slug:
         return None
@@ -117,20 +132,41 @@ def fetch_bfv_item(name: str) -> dict | None:
         return hit[1]
     if time.time() < _down["until"]:
         return None
-    entry = None
-    try:
-        r = httpx.get(f"https://bloxfruitsvalues.com/bloxfruits/items/{slug}", headers={"user-agent": USER_AGENT},
-                      timeout=15.0, follow_redirects=True)
-        if r.status_code == 200:
+    entry, status = None, ""
+    url = f"https://bloxfruitsvalues.com/bloxfruits/items/{slug}"
+    for attempt in range(2):
+        try:
+            r = httpx.get(url, headers=_PAGE_HEADERS, timeout=20.0, follow_redirects=True)
+        except Exception as exc:
+            status = f"site unreachable ({type(exc).__name__})"
+            if attempt == 0:
+                time.sleep(1.0)
+                continue
+            with _page_lock:
+                _page_status[slug] = status
+            _down["fails"] += 1
+            if _down["fails"] >= 3:
+                _down.update(until=time.time() + 60, fails=0)
+            logger.warning("bloxfruitsvalues item page %s: %s", slug, status)
+            return None             # not cached, so the next lookup tries again
+        _down["fails"] = 0
+        if r.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+            time.sleep(2.0)
+            continue
+        if r.status_code == 404:
+            status = "no page on the site"
+        elif r.status_code != 200:
+            status = f"site answered HTTP {r.status_code}"
+        else:
             entry = parse_bfv_item_page(r.text)
             if entry is None:
-                logger.warning("bloxfruitsvalues: no value found on the %s item page", slug)
-    except Exception as exc:
-        logger.warning("bloxfruitsvalues item page %s unavailable: %s: %s", slug, type(exc).__name__, exc)
-        _down["until"] = time.time() + 120
-        return None                   # network error: not cached per item, the site is retried in 2 minutes
+                status = "page had no value (likely the site's browser check)"
+        break
+    if status:
+        logger.warning("bloxfruitsvalues item page %s: %s", slug, status)
     with _page_lock:
         _page_cache[slug] = (time.time(), entry)
+        _page_status[slug] = status
     return entry
 
 
