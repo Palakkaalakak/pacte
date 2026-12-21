@@ -18,6 +18,7 @@ from blox_trade_finder.core.normalize import (
     build_listings_bfv,
     check_inventory_names,
     inventory_counts,
+    resolved_inventory_name,
 )
 from blox_trade_finder.core.overrides import apply_overrides
 from blox_trade_finder.core.reference import apply_reference, get_reference
@@ -98,7 +99,7 @@ def run_scan(
     bfv = BloxFruitsValuesSource(request_interval, bfv_workers)
     extras = {sid: EXTRA_SITES[sid](max(request_interval, 0.25)) for sid in sources if sid in EXTRA_SITES}
     try:
-        item_names = [entry.name for entry in inventory.items]
+        item_names = [resolved_inventory_name(entry) for entry in inventory.items]
 
         def _fetch_gb() -> list[dict]:
             if not use_gb:

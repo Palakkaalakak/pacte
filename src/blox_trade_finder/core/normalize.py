@@ -95,11 +95,7 @@ def resolved_inventory_name(entry: InventoryEntry) -> str:
     Physical version. Writing the full name yourself (e.g. "Permanent
     Portal") works exactly the same either way.
 
-    Known limitation: bloxfruitsvalues.com does NOT distinguish these at all
-    — its trade ads use a single shared item name/id for both variants with
-    both values attached to the same entry, and don't say which one a given
-    trade actually offers. This prefixing only ever changes which name is
-    matched against Gamersberg-sourced listings."""
+    The BFV adapter also distinguishes variants on the v2 feed."""
     name = entry.name.strip()  # "Scarlet Ghost " and "Scarlet Ghost" are the same item
     variant = (entry.variant or "").strip().lower()
     if variant == "permanent" and not name.lower().startswith("permanent "):
@@ -220,7 +216,8 @@ def _bfv_item_to_catalog_items(raw_item: dict, gamersberg_catalog: Catalog | Non
     if gamersberg_catalog is not None:
         gamersberg_item = gamersberg_catalog.by_name.get(name.lower())
         if gamersberg_item is not None:
-            values.update(gamersberg_item.values)
+            name = gamersberg_item.name
+            values.update({k: v for k, v in gamersberg_item.values.items() if k != "bloxfruitsvalues"})
 
     item = CatalogItem(
         id=item_id,

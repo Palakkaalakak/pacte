@@ -46,22 +46,14 @@ pip install -r requirements.txt -e .
 python -m blox_trade_finder --inventory config/inventory.json --goals config/goals.json
 ```
 
-A live progress bar (plus an overall bar spanning the whole scan) tracks each phase: catalog
-fetch, Gamersberg trade feed, bloxfruitsvalues.com — with a real per-item counter, since that's
-usually the slowest step — matching, and writing results, so you can see where it is instead of
-staring at a blank terminal.
-
-The Gamersberg trade feed and bloxfruitsvalues.com queries run **concurrently** (two unrelated
-hosts, each with its own independent rate limit — no reason to wait on one before starting the
-other), so a scan's wall-clock time is roughly the slower of the two rather than both added
-together. Verified live: a 20-item inventory took ~2m48s total, matching the ~2m46s the slower
-(bloxfruitsvalues.com) step alone took — the ~1 minute Gamersberg trade-feed fetch happened for
-free, hidden inside that wait.
+A live progress bar tracks the catalog, trade feeds, matching, and writing results.
+Gamersberg and bloxfruitsvalues.com are fetched concurrently. Blox Fruits Values needs only
+one public-feed request per scan; inventory filtering happens locally.
 
 Results are **not** printed to the terminal — every run gets its own folder,
 `output/Iteration_N/` (N auto-increments, so past runs are never overwritten), containing:
 - `trades_found.txt` — the ranked matches table
-- `debug.txt` — a full trace of what the tool did: every fetch, cache hit/miss, per-item query,
+- `debug.txt` — a full trace of what the tool did: every fetch, cache hit/miss, inventory filter,
   and per-listing feasibility/goal decision. If something looks wrong (e.g. "no trades found"),
   this file shows exactly why, listing by listing, instead of it being a black box.
 
@@ -95,10 +87,9 @@ Browse the raw Gamersberg catalog (128 items, values, demand) with:
 python -m blox_trade_finder --list-catalog
 ```
 
-bloxfruitsvalues.com doesn't have a separate catalog browse — its trade ads carry full item
-value/demand data inline, so it's only queried per-item, filtered to trades that want something
-in your inventory (that site hosts 200k+ trade ads across all its games; paging through all of
-them isn't practical).
+Blox Fruits Values exposes up to **50 newest public listings** without signing in. The scanner
+checks that single page against your inventory and uses the values and demand for the listed
+variant. Older pages require sign-in on Blox Fruits Values and are not crawled by the scanner.
 
 Every trade is also checked against Blox Fruits' own **40% Beli-balance rule** — the game itself
 refuses trades where the two sides' real in-game dealer Beli value differ by more than 40%. This

@@ -234,6 +234,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Gamersberg is scanned deeply (hundreds of pages, cached between runs).",
         "it": "Gamersberg viene scansionato in profondità (centinaia di pagine, con cache tra le esecuzioni).",
     },
+    "bfv_public_feed_limit": {
+        "en": "Scans up to 50 of the newest public Blox Fruits Values listings. Older pages require sign-in on that site.",
+        "it": "Blox Fruits Values controlla fino a 50 degli annunci pubblici più recenti. Per le pagine precedenti è necessario accedere al sito.",
+    },
     "progress_gb_deep": {
         "en": "Deep-scanning Gamersberg... (page {page}, {new} new trades)",
         "it": "Scansione profonda di Gamersberg... (pagina {page}, {new} nuovi scambi)",
@@ -343,8 +347,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "it": "Recupero annunci Gamersberg in background...",
     },
     "progress_bfv": {
-        "en": "Querying bloxfruitsvalues.com... ({done}/{total}: {name})",
-        "it": "Interrogazione bloxfruitsvalues.com... ({done}/{total}: {name})",
+        "en": "Checking public Blox Fruits Values listings... ({done}/{total}: {name})",
+        "it": "Controllo degli annunci pubblici di Blox Fruits Values... ({done}/{total}: {name})",
     },
     "progress_wait_gamersberg": {
         "en": "Waiting for Gamersberg trade feed...",
@@ -1154,6 +1158,9 @@ selected_sources = st.multiselect(
 ) or list(MAIN_SITES)
 if use_periphery:
     selected_sources = [*selected_sources, *PERIPHERY_SITES]
+
+if "bloxfruitsvalues" in selected_sources:
+    st.caption(t("bfv_public_feed_limit"))
 
 # ------------------------------------------------------------------- action
 find_clicked = st.button(t("find_trades"), type="primary", use_container_width=True)

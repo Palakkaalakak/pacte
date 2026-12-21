@@ -8,7 +8,7 @@ import blox_trade_finder.sources.gamersberg as gb_module
 from blox_trade_finder.sources.gamersberg import GamersbergSource
 from blox_trade_finder.store import TradeStore
 
-NOW = datetime(2026, 8, 29, 12, 0, tzinfo=timezone.utc)
+NOW = datetime.now(timezone.utc)  # fixtures must stay relative to the store’s wall clock
 
 
 def _millis(dt: datetime) -> int:

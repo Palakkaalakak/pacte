@@ -255,12 +255,16 @@ def apply_reference(listings: list[Listing], reference: str, table: dict[str, di
     Copies (the originals are shared catalog objects). Items the site doesn't price are left alone."""
     if reference != BFV:
         return listings
-    table = fetch_bfv_table() if table is None else table
-    if not table:
-        return listings
     cache: dict[str, CatalogItem] = {}
 
-    def stamp(item: CatalogItem) -> CatalogItem:
+    def stamp(item: CatalogItem, source: str) -> CatalogItem:
+        # A BFV listing already carries BFV's exact variant price and demand.
+        # Only look up a value when the feed did not provide one or the listing is from another site.
+        nonlocal table
+        if source == BFV and item.values.get(BFV, 0) > 0:
+            return item
+        if table is None:
+            table = fetch_bfv_table()
         hit = cache.get(item.name)
         if hit is None:
             value, demand = bfv_value(item.name, table)
@@ -274,4 +278,10 @@ def apply_reference(listings: list[Listing], reference: str, table: dict[str, di
             cache[item.name] = hit
         return hit
 
-    return [l.model_copy(update={"give": [stamp(i) for i in l.give], "want": [stamp(i) for i in l.want]}) for l in listings]
+    return [
+        listing.model_copy(update={
+            "give": [stamp(item, listing.source) for item in listing.give],
+            "want": [stamp(item, listing.source) for item in listing.want],
+        })
+        for listing in listings
+    ]

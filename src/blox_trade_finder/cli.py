@@ -17,6 +17,7 @@ from blox_trade_finder.core.normalize import (
     build_listings_bfv,
     check_inventory_names,
     inventory_counts,
+    resolved_inventory_name,
 )
 from blox_trade_finder.models import Goals, Inventory
 from blox_trade_finder.sources.bloxfruitsvalues import BloxFruitsValuesSource
@@ -233,7 +234,7 @@ def main() -> None:
         deep = not args.no_deep
         logger.info("sources: gamersberg=%s bfv=%s deep=%s", use_gamersberg, use_bfv, deep)
 
-        item_names = [entry.name for entry in inventory.items]
+        item_names = [resolved_inventory_name(entry) for entry in inventory.items]
         progress_console = Console(stderr=True)
 
         with Progress(
@@ -251,7 +252,7 @@ def main() -> None:
             t_overall = progress.add_task("Overall progress", total=5)
 
             # Gamersberg's trade feed (often the slowest single step — up to 60
-            # paginated requests) and bloxfruitsvalues.com's per-item queries hit
+            # paginated requests) and bloxfruitsvalues.com's public feed hit
             # two completely unrelated hosts, so there's no politeness reason to
             # run them one after another — each has its own rate limiter (see
             # http_client.RateLimiter), so run them concurrently while the
@@ -263,7 +264,7 @@ def main() -> None:
                 else None
             )
             t_bfv = (
-                progress.add_task("Querying bloxfruitsvalues.com...", total=len(item_names))
+                progress.add_task("Checking Blox Fruits Values public listings...", total=len(item_names))
                 if (use_bfv and item_names)
                 else None
             )
@@ -298,7 +299,7 @@ def main() -> None:
                     return []
 
                 def _on_item_done(name: str) -> None:
-                    progress.update(t_bfv, advance=1, description=f"Querying bloxfruitsvalues.com ({name})")
+                    progress.update(t_bfv, advance=1, description=f"Checking Blox Fruits Values public listings ({name})")
 
                 raw = bfv.fetch_listings_raw(item_names=item_names, fresh=args.fresh, on_item_done=_on_item_done)
                 progress.update(
