@@ -27,6 +27,8 @@ MAX_WORKERS = 5  # legacy constructor default; the feed no longer needs per-item
 
 # The inventory uses Gamersberg names. A permanent Magnet is named separately there.
 _BFV_TO_INVENTORY = {name: original.title() for original, name in ALIASES.items()}
+_BFV_TO_INVENTORY.update({"eagle glacier": "Glacier Eagle", "eagle matrix": "Matrix Eagle",
+                          "eagle requiem": "Requiem Eagle", "vibe (frame break)": "Vibes (Frame Break)"})
 _PERMANENT_NAMES = {"magnet": "Magnet"}
 
 
@@ -68,9 +70,14 @@ def _adapt_item(it: dict) -> dict:
 def adapt_listing(l: dict) -> dict:
     """One v2 listing -> the v1 raw trade-ad dict (offered_items / requested_items / status ...)."""
     poster = l.get("poster") or {}
+    open_ad = l.get("state", "live") == "live" and not l.get("held") and not l.get("full") and l.get("openToOffers", True)
     return {
         "id": l.get("id"),
-        "status": "active" if l.get("state", "live") == "live" else l.get("state"),
+        "status": "active" if open_ad else "inactive",
+        "fixed_terms": not (l.get("options") or l.get("constraints")) and all(
+            item.get("entityId") and not item.get("amount")
+            for side in ("gives", "wants") for item in l.get(side) or []
+        ),
         "created_at": l.get("listedAt") or l.get("postedAt"),
         "expires_at": l.get("expiresAt"),
         "user_username": poster.get("handle") or poster.get("name"),
@@ -113,11 +120,7 @@ class BloxFruitsValuesSource(TradeSource):
         """
         if not item_names:
             return []
-        try:
-            ads = self._fetch_newest(**self._retry)
-        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-            logger.warning("bloxfruitsvalues: public feed unavailable (%s)", exc)
-            ads = []
+        ads = self.fetch_public_raw()
 
         cutoff = time.time() - max_age_minutes * 60 if max_age_minutes else None
         by_want: dict[str, list[dict]] = {}
@@ -139,6 +142,14 @@ class BloxFruitsValuesSource(TradeSource):
                 on_item_done(name)
         logger.info("bloxfruitsvalues: %d inventory candidates from %d public ads", len(by_id), len(ads))
         return list(by_id.values())
+
+    def fetch_public_raw(self) -> list[dict]:
+        """Read the whole public page; other sources remain usable on BFV failure."""
+        try:
+            return self._fetch_newest(**self._retry)
+        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            logger.warning("bloxfruitsvalues: public feed unavailable (%s)", exc)
+            return []
 
     def _fetch_newest(self, timeout: float | None = None, **kw) -> list[dict]:
         extra = {"timeout": timeout} if timeout is not None else {}

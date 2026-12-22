@@ -101,6 +101,7 @@ def value_inventory(
         if custom_values and name.strip().lower() in custom_values:
             unit = custom_values[name.strip().lower()][1]
             item = item or True  # known via the override even if the catalog lacks it
+            note = "custom value"
         if key in merged:
             merged[key].qty += entry.qty
         else:

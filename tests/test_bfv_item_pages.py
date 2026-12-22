@@ -11,7 +11,7 @@ PAGE = """<html><head><meta name="description" content="Dough is worth 30M in Bl
 
 
 def test_parse_item_page_reads_regular_permanent_and_demand() -> None:
-    assert ref.parse_bfv_item_page(PAGE) == {"name": "Dough", "reg": 30_000_000, "perm": 2_370_000_000, "reg_demand": 10, "perm_demand": 10}
+    assert ref.parse_bfv_item_page(PAGE) == {"name": "Dough", "reg": 30_000_000, "perm": 2_370_000_000, "reg_demand": 10, "perm_demand": None}
 
 
 def test_parse_item_page_without_value_is_none() -> None:
@@ -36,22 +36,35 @@ def test_page_table_fetches_on_demand_and_feeds_bfv_value(monkeypatch) -> None:
     table = ref.BfvPageTable()
     assert table
     assert ref.bfv_value("Dough", table) == (30_000_000, 10)
-    assert ref.bfv_value("Permanent Dough", table) == (2_370_000_000, 10)
+    assert ref.bfv_value("Permanent Dough", table) == (2_370_000_000, None)
     assert ref.bfv_value("Nothing Here", table) == (0, None)
     n = len(calls)
     ref.bfv_value("Dough", table)
     assert len(calls) == n                      # cached
 
 
-def test_fetch_table_falls_back_to_item_pages_when_list_api_is_gone(monkeypatch) -> None:
-    class Dead:
-        def __init__(self, *a, **k): pass
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def get(self, *a, **k): return httpx.Response(404, request=httpx.Request("GET", "https://x/api/v1"))
+def test_fetch_table_reads_real_v2_cards_and_falls_back_for_missing_items(monkeypatch):
+    import json
 
-    monkeypatch.setattr(ref.httpx, "Client", Dead)
-    assert isinstance(ref.fetch_bfv_table(force=True), ref.BfvPageTable)
+    cards = {"items": [{"id": "7", "name": "Dough", "href": "/bloxfruits/items/dough",
+                        "value": "30M", "demand": 10,
+                        "faces": {"Permanent": {"value": "2.37B", "demand": 7}}}]}
+    payload = json.dumps(cards)
+    html = "".join(f"<script>self.__next_f.push([1,{json.dumps(chunk)}])</script>"
+                   for chunk in (payload[:70], payload[70:]))
+    calls = []
+    monkeypatch.setattr(ref, "_cache", {"at": 0, "table": {}})
+    monkeypatch.setattr(ref, "_page_cache", {})
+    def fake_get(url, **kw):
+        calls.append(url)
+        return httpx.Response(200, text=html, request=httpx.Request("GET", url)) if url.endswith("value-list") else httpx.Response(404)
+    monkeypatch.setattr(ref.httpx, "get", fake_get)
+    table = ref.fetch_bfv_table(force=True)
+    assert ref.bfv_value("Dough", table) == (30_000_000, 10)
+    assert ref.bfv_value("Permanent Dough", table) == (2_370_000_000, 7)
+    assert calls == [ref.BFV_URL + "/value-list"]
+    assert ref.bfv_value("Foo", table) == (0, None)
+    assert calls[-1].endswith("/items/foo")
 
 
 def test_blocked_page_reason_is_kept_for_the_app(monkeypatch) -> None:

@@ -82,6 +82,7 @@ def run_scan(
     bfv_store: dict | None = None,
     catalog_fresh: bool | None = None,
     bfv_latest: int | None = None,
+    bfv_full_book: bool = False,
     extra_latest: bool = False,
     max_age_minutes: float | None = None,
     reference: str | None = None,
@@ -117,10 +118,12 @@ def run_scan(
             return gamersberg.fetch_listings_raw(fresh=fresh)
 
         def _fetch_bfv() -> list[dict]:
-            if use_bfv and bfv_latest:
+            if use_bfv and (bfv_latest or bfv_full_book):
                 # Live polling: one request for the site's newest ads (any item); the matcher
                 # still only keeps trades YOU can make from your inventory.
-                return bfv.fetch_latest_raw(bfv_latest)
+                if bfv_full_book and not bfv_latest:
+                    return bfv.fetch_public_raw()
+                return bfv.fetch_latest_raw(bfv_latest) if bfv_latest else []
             if not (use_bfv and item_names):
                 return []
 

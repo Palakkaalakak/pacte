@@ -1529,6 +1529,128 @@ with st.expander(t("chain_header"), expanded=False):
 
     st.fragment(run_every=3 if worker is not None else None)(_chain_panel)()
 
+# ----------------------------------------------------- focused offer search
+
+def _trade_basket(text: str) -> Counter:
+    basket = Counter()
+    for part in re.split(r"[,\n]", text):
+        part = part.strip()
+        if not part:
+            continue
+        qty, name = re.fullmatch(r"(?:(\d+)\s*[x×]\s+)?(.+)", part, re.I).groups()
+        count = int(qty) if qty else 1
+        if count < 1:
+            raise ValueError("Item quantities must be positive.")
+        basket[name.strip().lower()] += count
+    return basket
+
+
+def _items_text(items) -> str:
+    return ", ".join(f"{qty}× {name}" if qty > 1 else name for name, qty in Counter(i.name for i in items).items())
+
+
+def _scan_opportunity_book(age, basis):
+    return run_scan(
+        inventory, Goals(any=True), sources=selected_sources, deep=True, fresh=True,
+        catalog_fresh=False, gb_max_pages=30, bfv_full_book=True, max_age_minutes=age or None,
+        custom_values=custom_values, reference="bloxfruitsvalues" if basis == "bloxfruitsvalues" else reference,
+    ).listings
+
+
+with st.expander("SEARCH FOR — specific fruits or exact offers"):
+    from blox_trade_finder.core.arbitrage import search_offers
+    from blox_trade_finder.core.normalize import inventory_counts as _trade_inventory_counts
+
+    st.caption("Searches the selected sites independently of your saved goals. Use exact item names, "
+               "such as Portal or Permanent Portal. Separate items with commas; enter 2x Venom for two copies.")
+    with st.form("targeted_trade_search"):
+        _receive_text = st.text_input("I want to receive", placeholder="2x Venom, Permanent Portal")
+        _pay_text = st.text_input("Exact items I want to give (optional)", placeholder="Dough, Buddha")
+        _exact_receive = st.checkbox("Require exactly this receive basket (no extras)")
+        _search_basis = st.selectbox("Value basis", [reference, next(b for b in REFERENCES if b != reference)],
+                                     format_func=lambda b: REFERENCE_LABELS[b], key="search_offer_basis")
+        _loss_mode = st.selectbox("Maximum loss", ["No limit", "Use cap"])
+        _loss_flat = st.number_input("Loss cap (millions of trade value)", min_value=0.0, value=None, step=1.0)
+        _loss_pct = st.number_input("Loss cap (% of what you give)", min_value=0.0, value=None, step=1.0)
+        _search_age = st.number_input("Maximum listing age (minutes; 0 = any)", min_value=0, value=30, key="search_offer_age")
+        _search_clicked = st.form_submit_button("Search for offers", type="primary")
+    if _search_clicked:
+        st.session_state.pop("targeted_trade_rows", None)
+        try:
+            _receive, _pay = _trade_basket(_receive_text), _trade_basket(_pay_text)
+            if not _receive and not _pay:
+                raise ValueError("Enter at least one item to receive or give.")
+            if not real_inventory.items:
+                raise ValueError("Add your inventory first.")
+            if _loss_mode == "Use cap" and _loss_flat is None and _loss_pct is None:
+                raise ValueError("Enter at least one loss cap. Use 0 to require a break-even trade or better.")
+            with st.spinner("Searching current offers..."):
+                _search_book = _scan_opportunity_book(_search_age, _search_basis)
+                _search_hits = search_offers(
+                    _search_book, _trade_inventory_counts(real_inventory), value_basis=_search_basis,
+                    receive=_receive, pay=_pay, exact_receive=_exact_receive and bool(_receive),
+                    max_loss=round(_loss_flat * 1_000_000) if _loss_mode == "Use cap" and _loss_flat is not None else None,
+                    max_loss_pct=_loss_pct / 100 if _loss_mode == "Use cap" and _loss_pct is not None else None,
+                    max_age_minutes=_search_age or None,
+                )
+            st.session_state["targeted_trade_rows"] = [{
+                "You give": _items_text(l.want), "You get": _items_text(l.give),
+                "Net value": format_value(get - cost) if get is not None and cost is not None else "Not fully priced",
+                "Site": SITE_LABELS.get(l.source, l.source), "Age": _posted_ago(l.created_at), "Offer": l.url,
+            } for l, cost, get in _search_hits[:100]]
+        except Exception as exc:
+            st.error(str(exc))
+    if "targeted_trade_rows" in st.session_state:
+        _rows_search = st.session_state["targeted_trade_rows"]
+        if _rows_search:
+            st.dataframe(pd.DataFrame(_rows_search), hide_index=True, column_config={"Offer": st.column_config.LinkColumn()})
+        else:
+            st.info("No fixed offers matched your inventory, baskets, age and loss limits in the listings scanned.")
+
+
+with st.expander("Cross-site opportunity finder — two actual offers"):
+    from blox_trade_finder.core.arbitrage import find_cross_site_opportunities
+
+    st.caption("Finds a first trade you can pay for and a second trade on another site that wants exactly "
+               "the items you receive. Profit is estimated on one value basis. Each row is a separate plan; "
+               "confirm both listings are still available before starting.")
+    with st.form("cross_site_opportunities"):
+        _opp_basis = st.selectbox("Value basis", [reference, next(b for b in REFERENCES if b != reference)],
+                                  format_func=lambda b: REFERENCE_LABELS[b], key="opportunity_basis")
+        _opp_pct = st.number_input("Minimum net gain (%)", min_value=0.0, value=5.0, step=1.0)
+        _opp_age = st.number_input("Maximum age of either listing (minutes; 0 = any)", min_value=0, value=30)
+        _opp_clicked = st.form_submit_button("Find executable opportunities", type="primary")
+    if _opp_clicked:
+        st.session_state.pop("cross_site_trade_rows", None)
+        if not real_inventory.items:
+            st.warning("Add your inventory first.")
+        elif len(selected_sources) < 2:
+            st.warning("Select at least two sites to compare.")
+        else:
+            try:
+                with st.spinner("Comparing actual offers across the selected sites..."):
+                    _opp_book = _scan_opportunity_book(_opp_age, _opp_basis)
+                    _opps = find_cross_site_opportunities(
+                        _opp_book, _trade_inventory_counts(real_inventory), value_basis=_opp_basis,
+                        min_pct=_opp_pct / 100, max_age_minutes=_opp_age or None,
+                    )
+                st.session_state["cross_site_trade_rows"] = [{
+                    "Start with": _items_text(o.buy.want), "Intermediate basket": _items_text(o.buy.give),
+                    "End with": _items_text(o.sell.give), "Estimated gain": f"{format_value(o.profit)} ({o.profit_pct:+.1%})",
+                    "First site": SITE_LABELS.get(o.buy.source, o.buy.source), "Step 1": o.buy.url,
+                    "Second site": SITE_LABELS.get(o.sell.source, o.sell.source), "Step 2": o.sell.url,
+                } for o in _opps]
+            except Exception as exc:
+                st.error(t("scan_failed", error=f"{type(exc).__name__}: {exc}"))
+    if "cross_site_trade_rows" in st.session_state:
+        _rows_opp = st.session_state["cross_site_trade_rows"]
+        if _rows_opp:
+            st.dataframe(pd.DataFrame(_rows_opp), hide_index=True,
+                         column_config={k: st.column_config.LinkColumn() for k in ("Step 1", "Step 2")})
+        else:
+            st.info("No executable two-offer opportunities met these limits in the listings scanned.")
+
+
 # ---------------------------------------------------------------- arbitrage
 with st.expander("⚖️ Price gaps & trades to do"):
     st.markdown(
@@ -1585,17 +1707,13 @@ with st.expander("⚖️ Price gaps & trades to do"):
         else:
             from blox_trade_finder.core.normalize import inventory_counts as _inv_counts
             try:
-                cached = _reusable_listings(arb_age or None, {"gamersberg", "bloxfruitsvalues"})
-                if cached is not None:
-                    _alist = cached
-                else:
-                    with st.spinner(t("progress_start")):
-                        _ares = run_scan(
-                            inventory, Goals(any=True), sources=sorted(set(selected_sources) | {"gamersberg", "bloxfruitsvalues"}),
-                            deep=True, gb_max_pages=INTERACTIVE_GB_MAX_PAGES, custom_values=custom_values,
-                            max_age_minutes=arb_age or None,
-                        )
-                    _alist = _ares.listings
+                with st.spinner(t("progress_start")):
+                    _ares = run_scan(
+                        inventory, Goals(any=True), sources=sorted(set(selected_sources) | {"gamersberg", "bloxfruitsvalues"}),
+                        deep=True, gb_max_pages=INTERACTIVE_GB_MAX_PAGES, custom_values=custom_values,
+                        max_age_minutes=arb_age or None, bfv_full_book=True, reference="bloxfruitsvalues",
+                    )
+                _alist = _ares.listings
                 st.session_state["arb_view3"] = build_arb_view(
                     _alist, cfg=_arb_cfg(), inventory_counts=_inv_counts(inventory), scam_cfg=scam_cfg,
                 )

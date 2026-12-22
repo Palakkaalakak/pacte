@@ -120,6 +120,14 @@ shallow fetch.
 streamlit run streamlit_app.py
 ```
 
+- **Account value** uses the public Blox Fruits Values catalog and item pages, not trade-ad prices.
+- **SEARCH FOR** matches fixed listings against a receive basket and optional exact payment basket.
+  Use `2x Venom` for quantities and `Permanent Portal` for the Permanent form. Set a loss cap in
+  millions, as a percentage of the payment basket, or both. A capped search excludes unpriced offers.
+- **Cross-site opportunity finder** pairs two actual listings: the first must be payable from your
+  real inventory, and its full output must match the second listing's ask. Net gain uses one price
+  basis. Confirm both ads before trading; listings can close after a scan.
+
 - **Saved inventories**: build an inventory in "Build my own", give it a name, hit 💾 Save.
   It appears under "My saved inventories", where you can preview, ✏️ edit (reopens it in the
   builder), or 🗑️ delete it. Saved to `config/user_inventories/` (gitignored).

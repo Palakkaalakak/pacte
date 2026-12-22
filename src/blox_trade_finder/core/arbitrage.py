@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
 from blox_trade_finder.models import CatalogItem, Listing
+from blox_trade_finder.core.matcher import is_feasible, passes_beli_balance
 
 from blox_trade_finder.core.reference import get_reference
 
@@ -139,12 +140,17 @@ class ItemArb:
 def value_maps(listings: list[Listing]) -> dict[str, dict[str, int]]:
     """site id -> {item name (lower): that site's value}, from every item in the book."""
     maps: dict[str, dict[str, int]] = {k: {} for k in SITE_VALUE_KEYS}
-    for lst in listings:
+    # Prefer a site's own newest observation, not whichever copy happened to be last.
+    ordered = sorted(listings, key=lambda l: _utc(l.created_at), reverse=True)
+    for lst in ordered:
         for item in (*lst.give, *lst.want):
-            name = item.name.lower()
+            if item.values.get(lst.source, 0) > 0 and lst.source in maps:
+                maps[lst.source].setdefault(item.name.lower(), item.values[lst.source])
+    for lst in ordered:
+        for item in (*lst.give, *lst.want):
             for k, v in item.values.items():
                 if k in maps and v > 0:
-                    maps[k][name] = v
+                    maps[k].setdefault(item.name.lower(), v)
     return maps
 
 
@@ -153,7 +159,7 @@ def bfv_value_map(listings: list[Listing]) -> dict[str, int]:
 
 
 def _value(item: CatalogItem, key: str, maps: dict[str, dict[str, int]]) -> int:
-    return item.values.get(key, 0) or maps.get(key, {}).get(item.name.lower(), 0)
+    return maps.get(key, {}).get(item.name.lower(), 0) or item.values.get(key, 0)
 
 
 def _item_table(listings: list[Listing]) -> dict[str, tuple[str, dict[str, int]]]:
@@ -267,6 +273,8 @@ def find_item_arbitrage(
     maps = value_maps(listings)
     norms = {src: n for src, (n, _) in site_norms(listings, value_basis).items()}
     now = now or datetime.now(timezone.utc)
+    if per_item < 1:
+        return []
     if max_age_minutes:  # stale ads are probably filled or the poster is offline
         def _fresh(l: Listing) -> bool:
             c = l.created_at if l.created_at.tzinfo else l.created_at.replace(tzinfo=timezone.utc)
@@ -274,13 +282,14 @@ def find_item_arbitrage(
         listings = [l for l in listings if _fresh(l)]
 
     def val(items: list[CatalogItem]) -> int:
-        return sum(_value(i, value_basis, maps) for i in items)
+        values = [_value(i, value_basis, maps) for i in items]
+        return sum(values) if all(values) else 0
 
     # One pass over the book: value each listing ONCE, bucket buys/sells per item.
     buys: dict[str, list[tuple[int, Listing]]] = {}
     sells: dict[str, list[tuple[int, Listing]]] = {}
     for lst in listings:
-        if not lst.give or not lst.want:
+        if not is_actionable(lst, now=now):
             continue
         if len(lst.give) == 1:
             if inventory_counts is not None:
@@ -467,7 +476,7 @@ def find_gap_exploits(
     buys: dict[str, list[tuple[float, Listing]]] = {}
     sells: dict[str, list[tuple[float, Listing]]] = {}
     for lst in listings:
-        if not lst.give or not lst.want:
+        if not is_actionable(lst, now=now):
             continue
         give_v, want_v = fv(lst.give), fv(lst.want)
         if not give_v or not want_v:
@@ -516,3 +525,99 @@ def find_gap_exploits(
     out = rounds + singles
     out.sort(key=lambda e: (-e.profit_pct, -e.profit))
     return out
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def is_actionable(listing: Listing, *, now: datetime, max_age_minutes: float | None = None) -> bool:
+    """A fixed, non-expired trade that passes the known in-game trading checks."""
+    return bool(
+        listing.fixed_terms and listing.give and listing.want
+        and (listing.expires_at is None or _utc(listing.expires_at) > now)
+        and (not max_age_minutes or (now - _utc(listing.created_at)).total_seconds() <= max_age_minutes * 60)
+        and passes_beli_balance(listing)
+    )
+
+
+def _basket(items: list[CatalogItem]) -> tuple[tuple[str, int], ...]:
+    return tuple(sorted(Counter(item.name.lower() for item in items).items()))
+
+
+def find_cross_site_opportunities(
+    listings: list[Listing], inventory: Counter[str], *, value_basis: str,
+    min_pct: float = 0.05, max_age_minutes: float | None = None,
+    limit: int = 50, now: datetime | None = None,
+) -> list[ItemArb]:
+    """Find executable cross-site price spreads directly from posted terms.
+
+    The complete basket from trade 1 pays trade 2 (including quantities and variants).
+    Price only the net input and output, on one explicit basis, never by subtracting
+    two unrelated sites' headline values. Each row is an independent plan.
+    """
+    now = now or datetime.now(timezone.utc)
+    active = [l for l in listings if is_actionable(l, now=now, max_age_minutes=max_age_minutes)]
+    maps = value_maps(listings)
+
+    def total(items):
+        values = [_value(item, value_basis, maps) for item in items]
+        return sum(values) if all(v > 0 for v in values) else 0
+
+    exits: dict[tuple, dict[str, tuple[int, Listing]]] = {}
+    for sell in active:
+        revenue = total(sell.give)
+        if not revenue:
+            continue
+        bucket = exits.setdefault(_basket(sell.want), {})
+        best = bucket.get(sell.source)
+        if best is None or revenue > best[0]:
+            bucket[sell.source] = (revenue, sell)
+
+    plans = []
+    for buy in active:
+        if not is_feasible(buy, inventory):
+            continue
+        cost = total(buy.want)
+        if not cost:
+            continue
+        for site, (revenue, sell) in exits.get(_basket(buy.give), {}).items():
+            if site != buy.source and revenue > cost and (revenue - cost) / cost >= min_pct:
+                plans.append(ItemArb(", ".join(item.name for item in buy.give), buy, sell, cost, revenue))
+    return sorted(plans, key=lambda p: (-p.profit_pct, -p.profit, p.buy.id, p.sell.id))[:limit]
+
+
+def search_offers(
+    listings: list[Listing], inventory: Counter[str], *, value_basis: str,
+    receive: Counter[str], pay: Counter[str] | None = None,
+    exact_receive: bool = False, max_loss: int | None = None,
+    max_loss_pct: float | None = None, max_age_minutes: float | None = None,
+    now: datetime | None = None,
+) -> list[tuple[Listing, int | None, int | None]]:
+    """Find fixed offers you can afford. `pay`, when supplied, is the exact asking basket."""
+    now = now or datetime.now(timezone.utc)
+    maps = value_maps(listings)
+
+    def total(items):
+        values = [_value(item, value_basis, maps) for item in items]
+        return sum(values) if all(v > 0 for v in values) else None
+
+    out = []
+    for listing in listings:
+        if not is_actionable(listing, now=now, max_age_minutes=max_age_minutes) or not is_feasible(listing, inventory):
+            continue
+        offered = Counter(item.name.lower() for item in listing.give)
+        if not receive <= offered or (exact_receive and receive != offered):
+            continue
+        if pay and Counter(item.name.lower() for item in listing.want) != pay:
+            continue
+        cost, revenue = total(listing.want), total(listing.give)
+        if max_loss is not None or max_loss_pct is not None:
+            if cost is None or revenue is None:
+                continue
+            loss = cost - revenue
+            if (max_loss is not None and loss > max_loss) or (max_loss_pct is not None and loss / cost > max_loss_pct):
+                continue
+        out.append((listing, cost, revenue))
+    return sorted(out, key=lambda r: (r[1] is None or r[2] is None, (r[1] or 0) - (r[2] or 0),
+                                     -_utc(r[0].created_at).timestamp(), r[0].id))

@@ -276,3 +276,57 @@ def test_disagree_rows_name_cheapest_and_priciest_site() -> None:
     row = _disagree_rows([g])[0]
     assert row["Item"] == "Venom" and row["Cheapest on"] == "Trade Hub (25.00M)" and row["Priciest on"] == "FantasyBlox (100.00M)"
     assert row["Real gap"] == "75.00M (4.00x)" and list(row) == ["Item", "Cheapest on", "Priciest on", "Real gap", "Kind"]
+
+
+def test_selected_v2_offer_respects_exact_terms_inventory_and_both_loss_caps():
+    from datetime import timedelta
+    from blox_trade_finder.core.arbitrage import search_offers
+    from blox_trade_finder.core.normalize import build_listing_bfv
+    from blox_trade_finder.sources.bloxfruitsvalues import adapt_listing
+
+    now = datetime.now(timezone.utc)
+    def line(name, mid, qty=1):
+        return {"name": name, "mid": mid, "entityId": name, "quantity": qty}
+    raw = {"id": "ed7f50e9-2af1-423c-8ea2-6c4926b8dbb8", "listedAt": now.isoformat(),
+           "state": "live", "gives": [line("Hellfire Gas", 320, 3)], "wants": [line("Yellow Lightning", 500, 2)]}
+    offer = build_listing_bfv(adapt_listing(raw))
+    conditional = build_listing_bfv(adapt_listing({**raw, "id": "conditional", "constraints": [{"kind": "or"}]}))
+    assert build_listing_bfv(adapt_listing({**raw, "held": True})) is None
+    assert build_listing_bfv(adapt_listing({**raw, "openToOffers": False})) is None
+    expired = offer.model_copy(update={"id": "expired", "expires_at": now - timedelta(seconds=1)})
+    opts = dict(value_basis="bloxfruitsvalues", receive=Counter({"hellfire gas": 3}),
+                pay=Counter({"yellow lightning": 2}), exact_receive=True, now=now)
+    book = [offer, conditional, expired]
+    owned = Counter({"yellow lightning": 2})
+    assert search_offers(book, owned, max_loss=40, max_loss_pct=.04, **opts) == [(offer, 1000, 960)]
+    assert not search_offers(book, owned, max_loss=39, **opts)
+    assert not search_offers(book, owned, max_loss_pct=.039, **opts)
+    assert not search_offers(book, Counter({"yellow lightning": 1}), **opts)
+    unpriced = offer.model_copy(update={"give": [i.model_copy(update={"values": {}}) for i in offer.give]})
+    assert search_offers([unpriced], owned, **opts) == [(unpriced, 1000, None)]
+    assert not search_offers([unpriced], owned, max_loss=1000, **opts)
+
+
+def test_cross_site_opportunities_use_the_entire_basket_and_current_payable_ads():
+    from datetime import timedelta
+    from blox_trade_finder.core.arbitrage import find_cross_site_opportunities
+
+    now = datetime.now(timezone.utc)
+    start = CatalogItem(id=1, name="Buddha", values={"bloxfruitsvalues": 100}, beli_price=120)
+    x = CatalogItem(id=2, name="Permanent Portal")
+    y = CatalogItem(id=3, name="Venom")
+    end = CatalogItem(id=4, name="Kitsune", values={"bloxfruitsvalues": 150}, beli_price=500)
+    buy = _l("bfv-selected-leg", [start], [x, y, y], source="bloxfruitsvalues")
+    sell = _l("gb-selected-leg", [y, x, y], [end], source="gamersberg")
+    def bad(id, **changes):
+        return sell.model_copy(update={"id": id, **changes})
+    book = [buy, sell, bad("one-short", want=[x, y]), bad("same-site", source=buy.source),
+            bad("conditional", fixed_terms=False), bad("stale", created_at=now - timedelta(hours=3)),
+            bad("expired", expires_at=now - timedelta(seconds=1)),
+            bad("wrong-form", want=[x.model_copy(update={"name": "Portal"}), y, y]),
+            bad("beli-blocked", want=[x, y.model_copy(update={"beli_price": 1}), y])]
+    opts = dict(value_basis="bloxfruitsvalues", max_age_minutes=10, now=now)
+    plans = find_cross_site_opportunities(book, Counter(buddha=1), **opts)
+    assert [(p.buy.id, p.sell.id, p.profit) for p in plans] == [(buy.id, sell.id, 50)]
+    assert not find_cross_site_opportunities(book, Counter(), **opts)
+    assert not find_cross_site_opportunities(book, Counter(buddha=1), min_pct=.51, **opts)

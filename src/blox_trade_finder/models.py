@@ -85,6 +85,7 @@ class Listing(BaseModel):
     wfl: dict[str, int]
     created_at: datetime
     expires_at: datetime | None = None
+    fixed_terms: bool = True  # both sides are fully specified, with no conditions
 
 
 class Goals(BaseModel):

@@ -410,11 +410,8 @@ class LiveWorker:
         with self._lock:
             self.state["scanning"] = True
         try:
-            # Speed: paced requests are 4x quicker than the interactive default, results are
-            # never served from the 2-minute disk cache, and after one full bloxfruitsvalues
-            # fetch we only re-read each item's NEWEST page (merged into a store). Chains and
-            # arbitrage pair listings against the whole book, so while either is on we also
-            # do a full bloxfruitsvalues refetch every FULL_REFRESH_EVERY scans.
+            # BFV exposes a single public page. Merge snapshots for chain analysis,
+            # periodically dropping old BFV entries when analysis is enabled.
             needs_book = self.chain_cfg is not None or self.arb_cfg is not None
             full = False
             if use_bfv:
@@ -435,7 +432,7 @@ class LiveWorker:
                 fresh=True, catalog_fresh=False,
                 request_interval=FAST_REQUEST_INTERVAL, bfv_workers=FAST_BFV_WORKERS,
                 bfv_max_pages=None if full else 1, bfv_store=self._bfv_store,
-                bfv_latest=None if full else BFV_LATEST_PAGE_SIZE,
+                bfv_latest=None if full else BFV_LATEST_PAGE_SIZE, bfv_full_book=full,
                 extra_latest=not needs_book, max_age_minutes=self.scan_age_minutes,
             )
             if use_gb:

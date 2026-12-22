@@ -70,6 +70,7 @@ def build_listing(raw: dict, catalog: Catalog) -> Listing | None:
         },
         created_at=raw["createdAt"],
         expires_at=expires_at,
+        fixed_terms=len(give) == len(raw.get("sentItems") or []) and len(want) == len(raw.get("receivedItems") or []),
     )
 
 
@@ -213,23 +214,22 @@ def _bfv_item_to_catalog_items(raw_item: dict, gamersberg_catalog: Catalog | Non
         name = f"Permanent {name}"
 
     values = {"bloxfruitsvalues": value}
-    if gamersberg_catalog is not None:
-        gamersberg_item = gamersberg_catalog.by_name.get(name.lower())
-        if gamersberg_item is not None:
-            name = gamersberg_item.name
-            values.update({k: v for k, v in gamersberg_item.values.items() if k != "bloxfruitsvalues"})
+    gamersberg_item = gamersberg_catalog.by_name.get(name.lower()) if gamersberg_catalog else None
+    if gamersberg_item is not None:
+        name = gamersberg_item.name
+        values.update({k: v for k, v in gamersberg_item.values.items() if k != "bloxfruitsvalues"})
 
     item = CatalogItem(
         id=item_id,
         name=name,
         tags=["Permanent"] if is_permanent else [t for t in [meta.get("category"), meta.get("type")] if t],
-        rarity=meta.get("rarity"),
-        type=meta.get("type"),
+        rarity=meta.get("rarity") or (gamersberg_item.rarity if gamersberg_item else None),
+        type=meta.get("type") or (gamersberg_item.type if gamersberg_item else None),
         demand=demand,
         trend=trend,
         values=values,
         robux_price=meta.get("robuxPrice") or 0,
-        beli_price=meta.get("beliPrice") or 0,  # real in-game dealer price, 0 for non-fruit items
+        beli_price=meta.get("beliPrice") or (gamersberg_item.beli_price if gamersberg_item and not is_permanent else 0),  # real in-game dealer price, 0 for non-fruit items
         image=raw_item.get("image"),
     )
     return [item] * max(1, count)
@@ -275,6 +275,7 @@ def build_listing_bfv(raw: dict, gamersberg_catalog: Catalog | None = None) -> L
         wfl={"win": 0, "fair": 0, "lose": 0},  # no WFL community-vote system on this site
         created_at=raw["created_at"],
         expires_at=expires_at,
+        fixed_terms=raw.get("fixed_terms", True),
     )
 
 

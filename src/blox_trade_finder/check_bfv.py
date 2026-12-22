@@ -26,7 +26,7 @@ def check(names: list[str]) -> list[tuple[str, str, str, int, str]]:
         status = "OK" if value > 0 else "NO VALUE: " + (ref.bfv_status(name) or "unknown")
         if value > 0 and ref.bfv_status(ref.ALIASES.get(base, base)) and ref.ALIASES.get(base, base) != base:
             status = "OK (alias missed, base name used)"
-        rows.append((name, f"/bloxfruits/items/{ref._slug(base)}", (entry or {}).get("name", ""), value, status))
+        rows.append((name, f"/items/{ref._slug((entry or {}).get('name', ref.ALIASES.get(base, base)))}", (entry or {}).get("name", ""), value, status))
     return rows
 
 
