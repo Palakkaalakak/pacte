@@ -295,7 +295,7 @@ def test_selected_v2_offer_respects_exact_terms_inventory_and_both_loss_caps():
     assert build_listing_bfv(adapt_listing({**raw, "openToOffers": False})) is None
     expired = offer.model_copy(update={"id": "expired", "expires_at": now - timedelta(seconds=1)})
     opts = dict(value_basis="bloxfruitsvalues", receive=Counter({"hellfire gas": 3}),
-                pay=Counter({"yellow lightning": 2}), exact_receive=True, now=now)
+                pay=Counter({"yellow lightning": 2}), receive_mode="exact", now=now)
     book = [offer, conditional, expired]
     owned = Counter({"yellow lightning": 2})
     assert search_offers(book, owned, max_loss=40, max_loss_pct=.04, **opts) == [(offer, 1000, 960)]
@@ -330,3 +330,28 @@ def test_cross_site_opportunities_use_the_entire_basket_and_current_payable_ads(
     assert [(p.buy.id, p.sell.id, p.profit) for p in plans] == [(buy.id, sell.id, 50)]
     assert not find_cross_site_opportunities(book, Counter(), **opts)
     assert not find_cross_site_opportunities(book, Counter(buddha=1), min_pct=.51, **opts)
+
+
+def test_search_receive_any_or_exact_checks_quantities_and_variants():
+    from blox_trade_finder.core.arbitrage import search_offers
+
+    dough = _it("Dough", 20, 20)
+    venom = _it("Venom", 20, 20)
+    portal = _it("Permanent Portal", 50, 50)
+    physical = _it("Portal", 10, 10)
+    offers = [
+        _l("one-target", [dough], [venom, venom]),
+        _l("other-target", [dough], [portal]),
+        _l("exact-basket", [dough], [portal, venom, venom]),
+        _l("extra-item", [dough], [portal, venom, venom, physical]),
+        _l("too-few", [dough], [venom]),
+        _l("wrong-variant", [dough], [physical]),
+        _l("wrong-payment", [dough, dough], [portal]),
+    ]
+    opts = dict(receive=Counter({"venom": 2, "permanent portal": 1}), pay=Counter(dough=1), value_basis="gamersberg")
+    def ids(mode):
+        return {listing.id for listing, _, _ in search_offers(offers, Counter(dough=2), receive_mode=mode, **opts)}
+    assert ids("any") == {"one-target", "other-target", "exact-basket", "extra-item"}
+    assert ids("exact") == {"exact-basket"}
+    assert len(search_offers(offers, Counter(dough=2), receive=Counter(), receive_mode="exact",
+                             pay=Counter(dough=2), value_basis="gamersberg")) == 1

@@ -121,9 +121,10 @@ streamlit run streamlit_app.py
 ```
 
 - **Account value** uses the public Blox Fruits Values catalog and item pages, not trade-ad prices.
-- **SEARCH FOR** matches fixed listings against a receive basket and optional exact payment basket.
-  Use `2x Venom` for quantities and `Permanent Portal` for the Permanent form. Set a loss cap in
-  millions, as a percentage of the payment basket, or both. A capped search excludes unpriced offers.
+- **SEARCH FOR** has type-to-search item dropdowns and quantity inputs. **Any** matches at least one
+  selected receive item; **Exact** requires the full selected receive basket with no extras. The optional
+  payment basket always matches exactly. Set a loss cap in millions, percent, or both. To monitor the
+  search continuously, enable Live mode and check **Keep SEARCH FOR running in Live mode**.
 - **Cross-site opportunity finder** pairs two actual listings: the first must be payable from your
   real inventory, and its full output must match the second listing's ask. Net gain uses one price
   basis. Confirm both ads before trading; listings can close after a scan.

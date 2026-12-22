@@ -1186,6 +1186,59 @@ with st.expander("🛠 Debug: delayed alarm"):
         _ph.empty()
         _play_alarm(1)
 
+# Search controls run before worker setup so the requested age is included on the first poll.
+with st.expander("SEARCH FOR — specific fruits or exact offers"):
+    from blox_trade_finder.core.normalize import resolved_inventory_name
+
+    st.caption("Type to find an item in the dropdown. Physical and Permanent items are separate.")
+    _search_items = sorted(set(_catalog_names()) | {resolved_inventory_name(item) for item in real_inventory.items}, key=str.casefold)
+    _receive_names = st.multiselect("I want to receive", _search_items, key="search_receive_items")
+    _search_mode = st.radio(
+        "Match mode", ["Any", "Exact"], horizontal=True, key="search_receive_mode",
+        help="Any: at least one selected item at its chosen quantity, with extras allowed. "
+             "Exact: all selected items together, with exactly those quantities and no extras.",
+    )
+    _owned_names = sorted({resolved_inventory_name(item) for item in real_inventory.items}, key=str.casefold)
+    _pay_names = st.multiselect("Exact items I want to give (optional)", _owned_names, key="search_pay_items")
+
+    def _search_quantities(names, side):
+        return Counter({name.lower(): st.number_input(
+            f"{side}: {name} quantity", min_value=1, value=1, step=1, key=f"search_qty_{side}_{name}",
+        ) for name in names})
+
+    _receive = _search_quantities(_receive_names, "Receive")
+    _pay = _search_quantities(_pay_names, "Give")
+    _search_basis = st.selectbox("Value basis", [reference, next(b for b in REFERENCES if b != reference)],
+                                 format_func=lambda b: REFERENCE_LABELS[b], key="search_offer_basis")
+    _loss_mode = st.selectbox("Maximum loss", ["No limit", "Use cap"], key="search_loss_mode")
+    _loss_flat = st.number_input("Loss cap (millions of trade value)", min_value=0.0, value=None, step=1.0,
+                                disabled=_loss_mode == "No limit", key="search_loss_flat")
+    _loss_pct = st.number_input("Loss cap (% of what you give)", min_value=0.0, value=None, step=1.0,
+                               disabled=_loss_mode == "No limit", key="search_loss_pct")
+    _search_age = st.number_input("Maximum listing age (minutes; 0 = any)", min_value=0, value=30, key="search_offer_age")
+    _search_live = st.checkbox("Keep SEARCH FOR running in Live mode", key="search_offer_live")
+    _search_clicked = st.button("Search for offers", type="primary", key="search_offer_submit")
+    _search_settings = dict(
+        value_basis=_search_basis, receive=_receive, pay=_pay, receive_mode=_search_mode.lower(),
+        max_loss=round(_loss_flat * 1_000_000) if _loss_mode == "Use cap" and _loss_flat is not None else None,
+        max_loss_pct=_loss_pct / 100 if _loss_mode == "Use cap" and _loss_pct is not None else None,
+        max_age_minutes=_search_age or None,
+    )
+    _search_error = None
+    if not real_inventory.items:
+        _search_error = "Add your inventory first."
+    elif not _receive and not _pay:
+        _search_error = "Select at least one item to receive or give."
+    elif _loss_mode == "Use cap" and _loss_flat is None and _loss_pct is None:
+        _search_error = "Enter at least one loss cap. Use 0 to require break-even or better."
+    if _search_live:
+        if not live_mode:
+            st.info("Turn on Live mode above to start continuous offer search.")
+        elif _search_error:
+            st.info(_search_error)
+    _offer_results = st.container()
+
+
 # Live checker runs in a background thread (see live.py) so manual scans and
 # chain searches never interrupt it. Settings are re-synced on every rerun.
 def _chain_cfg() -> dict:
@@ -1222,6 +1275,8 @@ def _live_scan_age() -> float | None:
         limits.append(ss.get("chain_max_age", 5))
     if ss.get("arb_auto"):
         limits.append(ss.get("arb_age", 10) or None)
+    if _search_live and not _search_error:
+        limits.append(_search_age or None)
     return None if any(l is None for l in limits) else max(limits)
 
 
@@ -1531,20 +1586,6 @@ with st.expander(t("chain_header"), expanded=False):
 
 # ----------------------------------------------------- focused offer search
 
-def _trade_basket(text: str) -> Counter:
-    basket = Counter()
-    for part in re.split(r"[,\n]", text):
-        part = part.strip()
-        if not part:
-            continue
-        qty, name = re.fullmatch(r"(?:(\d+)\s*[x×]\s+)?(.+)", part, re.I).groups()
-        count = int(qty) if qty else 1
-        if count < 1:
-            raise ValueError("Item quantities must be positive.")
-        basket[name.strip().lower()] += count
-    return basket
-
-
 def _items_text(items) -> str:
     return ", ".join(f"{qty}× {name}" if qty > 1 else name for name, qty in Counter(i.name for i in items).items())
 
@@ -1557,55 +1598,57 @@ def _scan_opportunity_book(age, basis):
     ).listings
 
 
-with st.expander("SEARCH FOR — specific fruits or exact offers"):
+def _offer_rows(book, settings):
     from blox_trade_finder.core.arbitrage import search_offers
-    from blox_trade_finder.core.normalize import inventory_counts as _trade_inventory_counts
+    from blox_trade_finder.core.normalize import inventory_counts
 
-    st.caption("Searches the selected sites independently of your saved goals. Use exact item names, "
-               "such as Portal or Permanent Portal. Separate items with commas; enter 2x Venom for two copies.")
-    with st.form("targeted_trade_search"):
-        _receive_text = st.text_input("I want to receive", placeholder="2x Venom, Permanent Portal")
-        _pay_text = st.text_input("Exact items I want to give (optional)", placeholder="Dough, Buddha")
-        _exact_receive = st.checkbox("Require exactly this receive basket (no extras)")
-        _search_basis = st.selectbox("Value basis", [reference, next(b for b in REFERENCES if b != reference)],
-                                     format_func=lambda b: REFERENCE_LABELS[b], key="search_offer_basis")
-        _loss_mode = st.selectbox("Maximum loss", ["No limit", "Use cap"])
-        _loss_flat = st.number_input("Loss cap (millions of trade value)", min_value=0.0, value=None, step=1.0)
-        _loss_pct = st.number_input("Loss cap (% of what you give)", min_value=0.0, value=None, step=1.0)
-        _search_age = st.number_input("Maximum listing age (minutes; 0 = any)", min_value=0, value=30, key="search_offer_age")
-        _search_clicked = st.form_submit_button("Search for offers", type="primary")
-    if _search_clicked:
-        st.session_state.pop("targeted_trade_rows", None)
+    hits = search_offers(book, inventory_counts(real_inventory), **settings)
+    return [{
+        "You give": _items_text(listing.want), "You get": _items_text(listing.give),
+        "Net value": format_value(receive - cost) if receive is not None and cost is not None else "Not fully priced",
+        "Site": SITE_LABELS.get(listing.source, listing.source), "Age": _posted_ago(listing.created_at),
+        "Offer": listing.url,
+    } for listing, cost, receive in hits[:100]]
+
+
+if _search_clicked:
+    st.session_state.pop("targeted_trade_rows", None)
+    if _search_error:
+        _offer_results.error(_search_error)
+    else:
         try:
-            _receive, _pay = _trade_basket(_receive_text), _trade_basket(_pay_text)
-            if not _receive and not _pay:
-                raise ValueError("Enter at least one item to receive or give.")
-            if not real_inventory.items:
-                raise ValueError("Add your inventory first.")
-            if _loss_mode == "Use cap" and _loss_flat is None and _loss_pct is None:
-                raise ValueError("Enter at least one loss cap. Use 0 to require a break-even trade or better.")
-            with st.spinner("Searching current offers..."):
-                _search_book = _scan_opportunity_book(_search_age, _search_basis)
-                _search_hits = search_offers(
-                    _search_book, _trade_inventory_counts(real_inventory), value_basis=_search_basis,
-                    receive=_receive, pay=_pay, exact_receive=_exact_receive and bool(_receive),
-                    max_loss=round(_loss_flat * 1_000_000) if _loss_mode == "Use cap" and _loss_flat is not None else None,
-                    max_loss_pct=_loss_pct / 100 if _loss_mode == "Use cap" and _loss_pct is not None else None,
-                    max_age_minutes=_search_age or None,
-                )
-            st.session_state["targeted_trade_rows"] = [{
-                "You give": _items_text(l.want), "You get": _items_text(l.give),
-                "Net value": format_value(get - cost) if get is not None and cost is not None else "Not fully priced",
-                "Site": SITE_LABELS.get(l.source, l.source), "Age": _posted_ago(l.created_at), "Offer": l.url,
-            } for l, cost, get in _search_hits[:100]]
+            with _offer_results, st.spinner("Searching current offers..."):
+                book = _scan_opportunity_book(_search_age, _search_basis)
+                st.session_state["targeted_trade_rows"] = _offer_rows(book, _search_settings)
         except Exception as exc:
-            st.error(str(exc))
-    if "targeted_trade_rows" in st.session_state:
-        _rows_search = st.session_state["targeted_trade_rows"]
-        if _rows_search:
-            st.dataframe(pd.DataFrame(_rows_search), hide_index=True, column_config={"Offer": st.column_config.LinkColumn()})
-        else:
-            st.info("No fixed offers matched your inventory, baskets, age and loss limits in the listings scanned.")
+            _offer_results.error(str(exc))
+
+
+def _offer_panel() -> None:
+    if _search_live and worker is not None and not _search_error:
+        snap = worker.snapshot()
+        current = snap["listings"]
+        if not current:
+            st.caption("Watching for offers — waiting for the first live scan…")
+            return
+        book = [listing for listing in current[1] if listing.source in selected_sources]
+        if _search_basis == "bloxfruitsvalues" and reference != _search_basis:
+            from blox_trade_finder.core.reference import apply_reference
+            book = apply_reference(book, _search_basis)
+        rows = _offer_rows(book, _search_settings)
+        st.caption(f"Watching for offers — {len(rows)} shown from the latest live listings.")
+    elif "targeted_trade_rows" in st.session_state:
+        rows = st.session_state["targeted_trade_rows"]
+    else:
+        return
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, column_config={"Offer": st.column_config.LinkColumn()})
+    else:
+        st.info("No fixed offers matched your inventory, selected items, age and loss limits in the listings scanned.")
+
+
+with _offer_results:
+    st.fragment(run_every=3 if _search_live and worker is not None and not _search_error else None)(_offer_panel)()
 
 
 with st.expander("Cross-site opportunity finder — two actual offers"):
@@ -1630,8 +1673,9 @@ with st.expander("Cross-site opportunity finder — two actual offers"):
             try:
                 with st.spinner("Comparing actual offers across the selected sites..."):
                     _opp_book = _scan_opportunity_book(_opp_age, _opp_basis)
+                    from blox_trade_finder.core.normalize import inventory_counts
                     _opps = find_cross_site_opportunities(
-                        _opp_book, _trade_inventory_counts(real_inventory), value_basis=_opp_basis,
+                        _opp_book, inventory_counts(real_inventory), value_basis=_opp_basis,
                         min_pct=_opp_pct / 100, max_age_minutes=_opp_age or None,
                     )
                 st.session_state["cross_site_trade_rows"] = [{

@@ -16,6 +16,7 @@ import heapq
 from collections import Counter
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
+from typing import Literal
 
 from blox_trade_finder.models import CatalogItem, Listing
 from blox_trade_finder.core.matcher import is_feasible, passes_beli_balance
@@ -590,11 +591,15 @@ def find_cross_site_opportunities(
 def search_offers(
     listings: list[Listing], inventory: Counter[str], *, value_basis: str,
     receive: Counter[str], pay: Counter[str] | None = None,
-    exact_receive: bool = False, max_loss: int | None = None,
+    receive_mode: Literal["any", "exact", "contains"] = "contains", max_loss: int | None = None,
     max_loss_pct: float | None = None, max_age_minutes: float | None = None,
     now: datetime | None = None,
 ) -> list[tuple[Listing, int | None, int | None]]:
-    """Find fixed offers you can afford. `pay`, when supplied, is the exact asking basket."""
+    """Find fixed offers you can afford. An empty receive basket does not filter.
+
+    Any matches one selected item at its minimum quantity; Exact requires the entire
+    selected basket with no extras. The optional payment basket always matches exactly.
+    """
     now = now or datetime.now(timezone.utc)
     maps = value_maps(listings)
 
@@ -607,8 +612,13 @@ def search_offers(
         if not is_actionable(listing, now=now, max_age_minutes=max_age_minutes) or not is_feasible(listing, inventory):
             continue
         offered = Counter(item.name.lower() for item in listing.give)
-        if not receive <= offered or (exact_receive and receive != offered):
-            continue
+        if receive:
+            if receive_mode == "any" and not any(offered[name] >= qty for name, qty in receive.items()):
+                continue
+            if receive_mode == "exact" and offered != receive:
+                continue
+            if receive_mode == "contains" and not receive <= offered:
+                continue
         if pay and Counter(item.name.lower() for item in listing.want) != pay:
             continue
         cost, revenue = total(listing.want), total(listing.give)
