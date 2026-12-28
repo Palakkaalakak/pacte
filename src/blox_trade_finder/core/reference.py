@@ -176,6 +176,8 @@ def fetch_bfv_item(name: str) -> dict | None:
             status = "no page on the site"
         elif r.status_code != 200:
             status = f"site answered HTTP {r.status_code}"
+            if r.status_code in (401, 403):   # the site's browser check: don't hammer it per item
+                _down.update(until=time.time() + 600, fails=0)
         else:
             entry = parse_bfv_item_page(r.text)
             if entry is None:
@@ -240,15 +242,48 @@ class BfvPageTable(dict):
         return dict.get(self, key, default)
 
 
+_list_blocked = {"until": 0.0}
+
+
+def _seed_ads_values() -> None:
+    """Fill ADS_VALUES from the site's open v2 listings feed (no browser check on it), so items
+    still get bloxfruitsvalues.com values when its value-list page is blocked."""
+    if ADS_VALUES and time.time() - _ads_seed["at"] < 60:
+        return
+    _ads_seed["at"] = time.time()
+    try:
+        d = httpx.get(f"{BFV_URL}/api/v2/games/bloxfruits/listings", params={"sort": "newest", "limit": 50},
+                      headers=_PAGE_HEADERS, timeout=8.0).raise_for_status().json()
+        for l in d.get("listings") or []:
+            for it in (*(l.get("gives") or []), *(l.get("wants") or [])):
+                try:
+                    mid = int(float(it.get("mid")))
+                except (TypeError, ValueError):
+                    continue
+                if mid > 0 and it.get("name"):
+                    perm = str(it.get("valueKey") or "").lower().startswith("permanent")
+                    ADS_VALUES[("permanent " if perm else "") + it["name"].strip().lower()] = mid
+    except Exception as exc:
+        logger.warning("BFV open listings unavailable: %s", exc)
+
+
+_ads_seed = {"at": 0.0}
+
+
 def fetch_bfv_table(force: bool = False) -> BfvPageTable:
     with _table_lock:
         if not force and _cache["table"] and time.monotonic() - _cache["at"] < _TABLE_TTL:
             return _cache["table"]
+        if not force and time.monotonic() < _list_blocked["until"]:
+            _seed_ads_values()
+            return _cache["table"] or BfvPageTable()
         try:
             response = httpx.get(f"{BFV_URL}/value-list", headers=_PAGE_HEADERS, timeout=8.0, follow_redirects=True)
             table = BfvPageTable(parse_bfv_value_list(response.raise_for_status().text))
         except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
-            logger.warning("BFV public value list unavailable: %s", exc)
+            logger.warning("BFV public value list unavailable (%s) - using the values on the site's open trade ads", exc)
+            _list_blocked["until"] = time.monotonic() + 600   # its browser check: retry in 10 minutes, not every scan
+            _seed_ads_values()
             table = BfvPageTable()
         if not len(table) and len(_cache["table"]):
             table = _cache["table"]  # keep last successful prices during a transient failure
