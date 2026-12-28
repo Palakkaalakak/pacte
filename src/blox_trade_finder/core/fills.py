@@ -54,7 +54,7 @@ class FillLedger:
         tmp.replace(self.path)
 
     def update(self, listings: list[Listing], completed: list[dict] | None = None,
-               basis: str = "gamersberg", now: datetime | None = None,
+               basis: str = "bloxfruitsvalues", now: datetime | None = None,
                track_gone: set[str] | None = None) -> int:
         """Fold one scan in. `completed` = [{"source","id","give":[...],"want":[...]}] for ads a
         site itself marked completed. Returns how many new fills were recorded."""

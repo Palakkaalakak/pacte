@@ -44,6 +44,11 @@ _OLD_ALIASES = {"glacier eagle": "eagle glacier", "matrix eagle": "eagle matrix"
 
 _current = DEFAULT_REFERENCE
 
+# bloxfruitsvalues.com's own value for each item as shown on its current trade ads (name lower ->
+# value; "permanent x" for permanent forms). Fills the gaps in its value list (e.g. Moonstone Ice,
+# Hellfire Gas), so every item stays on ONE scale: the site's.
+ADS_VALUES: dict[str, int] = {}
+
 
 def get_reference() -> str:
     """The reference every comparison is measured against (process-wide; the app sets it)."""
@@ -263,7 +268,8 @@ def bfv_value(name: str, table: dict[str, dict]) -> tuple[int, int | None]:
             form = "perm" if perm and key != lower else "reg"
             if entry[form] > 0:
                 return entry[form], entry[f"{form}_demand"]
-    return 0, None
+    v = ADS_VALUES.get(lower, 0)
+    return (v, None) if v > 0 else (0, None)
 
 
 def apply_reference(listings: list[Listing], reference: str, table: dict[str, dict] | None = None) -> list[Listing]:

@@ -37,7 +37,7 @@ def item_values(listings: list[Listing], basis: str) -> dict[str, int]:
 
 def possible_offers(
     ledger: FillLedger, inv_counts: Counter, listings: list[Listing] | None = None, *,
-    basis: str = "gamersberg", max_days: float = 14, fair_band: float = 0.07, min_fills: int = 1,
+    basis: str = "bloxfruitsvalues", max_days: float = 14, fair_band: float = 0.07, min_fills: int = 1,
     max_overpay: float = 0.10, limit: int = 100, now: datetime | None = None,
 ) -> list[dict]:
     """Rows sorted by how likely they are to fill. `max_overpay`: hide offers where you'd give

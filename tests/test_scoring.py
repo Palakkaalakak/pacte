@@ -104,19 +104,14 @@ def test_compute_verdict_fair_when_both_sides_unknown() -> None:
     assert compute_verdict(_verdict_listing(give_value=0, get_value=0)) == "fair"
 
 
-def test_compute_verdict_always_uses_gamersberg_value_ignoring_other_bases() -> None:
-    # An item with only a bloxfruitsvalues price and no gamersberg price at all:
-    # value("gamersberg") falls back to the only source available (bloxfruitsvalues),
-    # so the verdict is still computable — but a listing with a REAL gamersberg
-    # price on one side and none on the other must classify using gamersberg
-    # numbers specifically, not whatever a caller might otherwise pass as "basis".
-    give_item = CatalogItem(id=1, name="A", values={"gamersberg": 100})
-    get_item = CatalogItem(id=2, name="B", values={"gamersberg": 100, "bloxfruitsvalues": 999_999_999})
+def test_compute_verdict_always_uses_bloxfruitsvalues_value_ignoring_other_bases() -> None:
+    # The verdict is measured on bloxfruitsvalues.com's numbers only: equal there -> fair, even
+    # when another site's numbers on the same items disagree wildly.
+    give_item = CatalogItem(id=1, name="A", values={"gamersberg": 1, "bloxfruitsvalues": 100})
+    get_item = CatalogItem(id=2, name="B", values={"gamersberg": 999_999_999, "bloxfruitsvalues": 100})
     listing = Listing(
         id="v", source="test", url="u", poster_name="p", poster_rating=0,
         give=[get_item], want=[give_item], wfl={"win": 0, "fair": 0, "lose": 0},
         created_at=datetime.now(timezone.utc),
     )
-    # Both sides worth 100 in gamersberg value -> fair, regardless of the huge
-    # bloxfruitsvalues number sitting on the same item.
     assert compute_verdict(listing) == "fair"

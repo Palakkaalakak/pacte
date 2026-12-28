@@ -25,13 +25,13 @@ def compute_verdict(listing: Listing) -> str:
     you're giving more than you get) or "win" (r < -25, you're getting more
     than you give).
 
-    This ALWAYS uses gamersberg's own recorded value for both sides — never
+    This ALWAYS uses bloxfruitsvalues.com's value for both sides — never
     whatever `value_basis` the user picked for ranking/profit — because that's
     what Gamersberg's own calculator uses. It's computed here ourselves (not
     fetched from their site), using their exact formula, so the numbers match
     what their calculator would show for the same trade."""
-    give_value = sum(item.value("gamersberg") for item in listing.want)
-    get_value = sum(item.value("gamersberg") for item in listing.give)
+    give_value = sum(item.value("bloxfruitsvalues") for item in listing.want)
+    get_value = sum(item.value("bloxfruitsvalues") for item in listing.give)
     if give_value <= 0 and get_value <= 0:
         return "fair"
     r = (give_value - get_value) / max(give_value, get_value) * 100

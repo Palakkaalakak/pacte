@@ -192,6 +192,13 @@ def run_scan(
                 logger.warning("%s failed: %s: %s", sid, type(exc).__name__, exc)
         listings = apply_reference(listings, reference or get_reference())  # every item on the reference's scale
         listings = apply_overrides(listings, custom_values)  # user-forced values replace the sites'
+        if (reference or get_reference()) == "bloxfruitsvalues":
+            # One scale only: a trade with an item bloxfruitsvalues.com has no value for would be
+            # priced half on another site's numbers (fake profit / fake 0 profit), so drop it.
+            _n = len(listings)
+            listings = [l for l in listings if all(i.values.get("bloxfruitsvalues", 0) > 0 for i in (*l.give, *l.want))]
+            if _n != len(listings):
+                logger.info("scan: dropped %d listing(s) with an item that has no bloxfruitsvalues.com value", _n - len(listings))
         _record_fills(listings, gamersberg_raw, catalog, full_feeds={"gamersberg"} | ({"bloxfruitsvalues"} if (bfv_latest or bfv_full_book) else set()))
         inv_counts = inventory_counts(inventory)
         matches = find_matches(listings, inv_counts, goals)
@@ -219,6 +226,11 @@ def _record_fills(listings, gamersberg_raw, catalog, full_feeds=None) -> None:
     try:
         from blox_trade_finder.core.fills import FillLedger
         basis = get_reference()
+        known = {i.name.lower(): i.values.get("bloxfruitsvalues", 0) for l in listings for i in (*l.give, *l.want)}
+
+        def _bfv(i) -> int:  # fills are priced on bloxfruitsvalues.com's scale, like everything else
+            return known.get(i.name.lower(), 0)
+
         completed = []
         by_id = catalog.by_id
         for raw in gamersberg_raw:
@@ -226,12 +238,12 @@ def _record_fills(listings, gamersberg_raw, catalog, full_feeds=None) -> None:
                 continue
             give = [by_id[i] for i in raw.get("sentItems") or [] if i in by_id]
             want = [by_id[i] for i in raw.get("receivedItems") or [] if i in by_id]
-            if give and want:
+            if give and want and all(_bfv(i) > 0 for i in (*give, *want)):
                 from blox_trade_finder.core.fills import _pack
                 completed.append({
                     "source": "gamersberg", "id": raw["id"], "src": "gamersberg",
                     "gave": _pack(give), "wanted": _pack(want),
-                    "gv": sum(i.value(basis) for i in give), "wv": sum(i.value(basis) for i in want),
+                    "gv": sum(_bfv(i) for i in give), "wv": sum(_bfv(i) for i in want),
                 })
         FillLedger().update(listings, completed, basis=basis, track_gone=full_feeds)
     except Exception as exc:  # pragma: no cover

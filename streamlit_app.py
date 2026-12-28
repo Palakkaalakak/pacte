@@ -755,11 +755,8 @@ st.write(t("intro"))
 
 # Which site's values everything is measured against (matching, profit, chains, arbitrage, gaps,
 # account value). bloxfruitsvalues.com is the default; switch back to Gamersberg any time.
-reference = st.selectbox(
-    "Reference values — every comparison is measured against this site",
-    list(REFERENCES), index=list(REFERENCES).index(DEFAULT_REFERENCE),
-    format_func=lambda k: REFERENCE_LABELS[k], key="reference",
-)
+reference = DEFAULT_REFERENCE   # fixed: every value in the app is bloxfruitsvalues.com's
+st.caption("Values everywhere in the app: **bloxfruitsvalues.com** (fixed).")
 set_reference(reference)
 if st.session_state.get("_ref_prev") != reference:
     # a new reference: the value-basis pickers should follow it instead of keeping the old default

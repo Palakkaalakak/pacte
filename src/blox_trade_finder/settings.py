@@ -82,7 +82,7 @@ def load_settings(path: Path):
     # --- goals: which trades count as a match at all ---
     goals = Goals(
         any=False,
-        value_basis="gamersberg",
+        value_basis="bloxfruitsvalues",
         any_fair=True,
         min_profit=(int(data["min_profit_millions"] * 1_000_000)
                     if data.get("min_profit_millions") else None),
