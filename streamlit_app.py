@@ -1863,14 +1863,21 @@ with st.expander("⚖️ Price gaps & trades to do"):
             # live: recompute only when a new scan landed (or settings changed), not on every poll
             if _o_auto and _snap and _snap.get("listings") and inventory.items and (
                     not _v or _v.get("scan") != _scan_ts or _v.get("cfg") != _cfg):
-                _v = {**_offers_compute(_snap["listings"][1]), "scan": _scan_ts, "cfg": _cfg}
+                try:
+                    _nv = {**_offers_compute(_snap["listings"][1]), "scan": _scan_ts, "cfg": _cfg}
+                except Exception:
+                    _nv = None
+                if _nv is None or (not _nv["rows"] and _v and _v["rows"] and _v.get("cfg") == _cfg):
+                    # a failed/empty refresh must never wipe the table: keep showing the last one
+                    _nv = {**(_v or {"rows": [], "fills": 0, "watching": 0, "ts": time.time()}), "scan": _scan_ts, "cfg": _cfg}
+                _v = _nv
                 st.session_state["offers_view"] = _v
             if not _v:
                 return
             st.caption(f"{_v['fills']} filled ad(s) on record, {_v['watching']} being watched"
                        + (f" - updated {time.strftime('%H:%M:%S', time.localtime(_v['ts']))}" if _v.get("scan") else ""))
             if _v["rows"]:
-                st.dataframe(pd.DataFrame(_v["rows"]), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(_v["rows"]), use_container_width=True, hide_index=True, key="offers_table")
             else:
                 st.info("No offers yet. Leave the live checker on (or run scans) so the app can see ads get "
                         "filled - the list fills in by itself.")
