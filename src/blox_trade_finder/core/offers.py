@@ -97,6 +97,8 @@ def possible_offers(
             "_score": a["score"] + (0.5 if a["kind"] == "Exact replay" else 0),
         })
     rows.sort(key=lambda r: (r["_score"], r["Profit"]), reverse=True)
+    from blox_trade_finder.ui.table import format_value
     for r in rows:
         del r["_score"]
+        r["Profit"] = format_value(r["Profit"])   # 120.00M, 4.20B, 350.0K
     return rows[:limit]
