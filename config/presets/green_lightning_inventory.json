@@ -26,7 +26,7 @@
     },
     {
       "name": "Requiem Eagle",
-      "qty": 1
+      "qty": 2
     },
     {
       "name": "Rose Quartz Diamond",
@@ -41,15 +41,11 @@
       "qty": 1
     },
     {
-      "name": "T-Rex",
-      "qty": 1
-    },
-    {
       "name": "Dough",
       "qty": 2
     },
     {
-      "name": "Pain",
+      "name": "Lightning",
       "qty": 1
     },
     {
@@ -62,7 +58,7 @@
     },
     {
       "name": "Hellfire Gas",
-      "qty": 1
+      "qty": 2
     },
     {
       "name": "Yellow Lightning",
@@ -73,16 +69,12 @@
       "qty": 1
     },
     {
-      "name": "Tiger",
-      "qty": 1
-    },
-    {
       "name": "Buddha",
       "qty": 2
     },
     {
       "name": "Yeti",
-      "qty": 2
+      "qty": 1
     },
     {
       "name": "Venom",
