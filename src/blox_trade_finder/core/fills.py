@@ -74,7 +74,7 @@ class FillLedger:
                 rec = self.live.get(key)
                 if rec is None:
                     rec = self.live[key] = {
-                        "src": l.source, "gave": _pack(l.give), "wanted": _pack(l.want),
+                        "src": l.source, "url": l.url, "gave": _pack(l.give), "wanted": _pack(l.want),
                         "gv": sum(i.value(basis) for i in l.give), "wv": sum(i.value(basis) for i in l.want),
                         "created": l.created_at.isoformat(),
                         "exp": l.expires_at.isoformat() if l.expires_at else None,
@@ -84,7 +84,7 @@ class FillLedger:
                 key = f"{c['source']}:{c['id']}"
                 rec = self.live.pop(key, None)
                 if rec is None:
-                    rec = {k: c[k] for k in ("src", "gave", "wanted", "gv", "wv") if k in c}
+                    rec = {k: c[k] for k in ("src", "url", "gave", "wanted", "gv", "wv") if k in c}
                 if rec.get("gave") and rec.get("wanted") and key not in self.fills:
                     self.fills[key] = {**rec, "how": "completed", "at": now.isoformat()}
                     new += 1

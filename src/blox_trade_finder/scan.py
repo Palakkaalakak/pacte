@@ -225,6 +225,7 @@ def _record_fills(listings, gamersberg_raw, catalog, full_feeds=None) -> None:
     """Feed the fills ledger (what 'Possible offers' learns from). Never breaks a scan."""
     try:
         from blox_trade_finder.core.fills import FillLedger
+        from blox_trade_finder.core.normalize import TRADING_URL_BASE
         basis = get_reference()
         known = {i.name.lower(): i.values.get("bloxfruitsvalues", 0) for l in listings for i in (*l.give, *l.want)}
 
@@ -242,6 +243,7 @@ def _record_fills(listings, gamersberg_raw, catalog, full_feeds=None) -> None:
                 from blox_trade_finder.core.fills import _pack
                 completed.append({
                     "source": "gamersberg", "id": raw["id"], "src": "gamersberg",
+                    "url": f"{TRADING_URL_BASE}/{raw['id']}",
                     "gave": _pack(give), "wanted": _pack(want),
                     "gv": sum(_bfv(i) for i in give), "wv": sum(_bfv(i) for i in want),
                 })
