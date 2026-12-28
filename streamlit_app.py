@@ -1659,6 +1659,38 @@ with st.expander("⚖️ Price gaps & trades to do"):
 
     st.fragment(run_every=3 if worker is not None else None)(_arb_panel)()
 
+    # ---- possible offers: what you could post from your inventory that similar ads already got filled
+    st.subheader("🤝 Possible offers")
+    st.caption("Offers you could post with what you own, ranked by how often the same or a similar-value ad "
+               "was filled before. Fills are learned from every scan (sites marking an ad completed, or a "
+               "fresh ad vanishing early), so this gets better the longer the app has been scanning.")
+    from blox_trade_finder.core.fills import FillLedger as _FL
+    from blox_trade_finder.core.offers import possible_offers as _po
+    _ledger = _FL()
+    _oc1, _oc2, _oc3 = st.columns(3)
+    with _oc1:
+        _o_days = st.number_input("Only fills from the last (days)", 1, 30, 7, key="offers_days")
+    with _oc2:
+        _o_min = st.number_input("Min similar ads filled", 1, 20, 1, key="offers_min")
+    with _oc3:
+        _o_over = st.number_input("Max overpay % (what you give above what you get)", 0, 50, 10, key="offers_over")
+    st.caption(f"{len(_ledger.fills)} filled ad(s) on record, {len(_ledger.live)} being watched.")
+    if st.button("🤝 Find possible offers", use_container_width=True, key="offers_btn", type="primary"):
+        if not inventory.items:
+            st.warning(t("need_item_warning"))
+        else:
+            from blox_trade_finder.core.normalize import inventory_counts as _inv_counts2
+            _olist = (st.session_state.get("last_listings") or (0, []))[1]
+            if not _olist and worker is not None and worker.snapshot().get("listings"):
+                _olist = worker.snapshot()["listings"][1]
+            _rows = _po(_ledger, _inv_counts2(inventory), _olist, basis=st.session_state.get("arb_basis", get_reference()),
+                        max_days=_o_days, min_fills=_o_min, max_overpay=_o_over / 100)
+            if _rows:
+                st.dataframe(pd.DataFrame(_rows), use_container_width=True, hide_index=True)
+            else:
+                st.info("No offers yet. Run a scan (or leave the live checker on) so the app can see ads get "
+                        "filled - then try again.")
+
 # ------------------------------------------------------------------ watcher
 with st.expander(t("watcher_header")):
     st.write(t("watcher_intro"))
