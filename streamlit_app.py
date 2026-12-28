@@ -1836,7 +1836,6 @@ with st.expander("⚖️ Price gaps & trades to do"):
                "fresh ad vanishing early), so this gets better the longer the app has been scanning.")
     from blox_trade_finder.core.fills import FillLedger as _FL
     from blox_trade_finder.core.offers import possible_offers as _po
-    _ledger = _FL()
     _oc1, _oc2, _oc3 = st.columns(3)
     with _oc1:
         _o_days = st.number_input("Only fills from the last (days)", 1, 30, 7, key="offers_days")
@@ -1844,22 +1843,47 @@ with st.expander("⚖️ Price gaps & trades to do"):
         _o_min = st.number_input("Min similar ads filled", 1, 20, 1, key="offers_min")
     with _oc3:
         _o_over = st.number_input("Max overpay % (what you give above what you get)", 0, 50, 10, key="offers_over")
-    st.caption(f"{len(_ledger.fills)} filled ad(s) on record, {len(_ledger.live)} being watched.")
+    _o_auto = st.checkbox("Keep updating with the live rescan", value=True, key="offers_auto")
+
+    def _offers_compute(listings) -> dict:
+        from blox_trade_finder.core.normalize import inventory_counts as _inv_counts2
+        _ledger = _FL()
+        return {
+            "rows": _po(_ledger, _inv_counts2(inventory), listings, basis=st.session_state.get("arb_basis", get_reference()),
+                        max_days=_o_days, min_fills=_o_min, max_overpay=_o_over / 100),
+            "fills": len(_ledger.fills), "watching": len(_ledger.live), "ts": time.time(),
+        }
+
+    def _offers_panel() -> None:
+        with st.empty().container():   # one fixed slot, see _live_panel
+            _snap = worker.snapshot() if worker is not None else None
+            _scan_ts = _snap["last_scan_ts"] if _snap else None
+            _cfg = (_o_days, _o_min, _o_over, len(inventory.items))
+            _v = st.session_state.get("offers_view")
+            # live: recompute only when a new scan landed (or settings changed), not on every poll
+            if _o_auto and _snap and _snap.get("listings") and inventory.items and (
+                    not _v or _v.get("scan") != _scan_ts or _v.get("cfg") != _cfg):
+                _v = {**_offers_compute(_snap["listings"][1]), "scan": _scan_ts, "cfg": _cfg}
+                st.session_state["offers_view"] = _v
+            if not _v:
+                return
+            st.caption(f"{_v['fills']} filled ad(s) on record, {_v['watching']} being watched"
+                       + (f" - updated {time.strftime('%H:%M:%S', time.localtime(_v['ts']))}" if _v.get("scan") else ""))
+            if _v["rows"]:
+                st.dataframe(pd.DataFrame(_v["rows"]), use_container_width=True, hide_index=True)
+            else:
+                st.info("No offers yet. Leave the live checker on (or run scans) so the app can see ads get "
+                        "filled - the list fills in by itself.")
+
     if st.button("🤝 Find possible offers", use_container_width=True, key="offers_btn", type="primary"):
         if not inventory.items:
             st.warning(t("need_item_warning"))
         else:
-            from blox_trade_finder.core.normalize import inventory_counts as _inv_counts2
             _olist = (st.session_state.get("last_listings") or (0, []))[1]
             if not _olist and worker is not None and worker.snapshot().get("listings"):
                 _olist = worker.snapshot()["listings"][1]
-            _rows = _po(_ledger, _inv_counts2(inventory), _olist, basis=st.session_state.get("arb_basis", get_reference()),
-                        max_days=_o_days, min_fills=_o_min, max_overpay=_o_over / 100)
-            if _rows:
-                st.dataframe(pd.DataFrame(_rows), use_container_width=True, hide_index=True)
-            else:
-                st.info("No offers yet. Run a scan (or leave the live checker on) so the app can see ads get "
-                        "filled - then try again.")
+            st.session_state["offers_view"] = {**_offers_compute(_olist), "scan": None, "cfg": None}
+    st.fragment(run_every=3 if (worker is not None and _o_auto) else None)(_offers_panel)()
 
 # ------------------------------------------------------------------ watcher
 with st.expander(t("watcher_header")):

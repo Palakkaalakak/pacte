@@ -192,7 +192,7 @@ def run_scan(
                 logger.warning("%s failed: %s: %s", sid, type(exc).__name__, exc)
         listings = apply_reference(listings, reference or get_reference())  # every item on the reference's scale
         listings = apply_overrides(listings, custom_values)  # user-forced values replace the sites'
-        _record_fills(listings, gamersberg_raw, catalog)
+        _record_fills(listings, gamersberg_raw, catalog, full_feeds={"gamersberg"} | ({"bloxfruitsvalues"} if (bfv_latest or bfv_full_book) else set()))
         inv_counts = inventory_counts(inventory)
         matches = find_matches(listings, inv_counts, goals)
         logger.info(
@@ -214,7 +214,7 @@ def run_scan(
             site.close()
 
 
-def _record_fills(listings, gamersberg_raw, catalog) -> None:
+def _record_fills(listings, gamersberg_raw, catalog, full_feeds=None) -> None:
     """Feed the fills ledger (what 'Possible offers' learns from). Never breaks a scan."""
     try:
         from blox_trade_finder.core.fills import FillLedger
@@ -233,6 +233,6 @@ def _record_fills(listings, gamersberg_raw, catalog) -> None:
                     "gave": _pack(give), "wanted": _pack(want),
                     "gv": sum(i.value(basis) for i in give), "wv": sum(i.value(basis) for i in want),
                 })
-        FillLedger().update(listings, completed, basis=basis)
+        FillLedger().update(listings, completed, basis=basis, track_gone=full_feeds)
     except Exception as exc:  # pragma: no cover
         logger.warning("fills ledger update failed: %s: %s", type(exc).__name__, exc)

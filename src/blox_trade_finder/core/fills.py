@@ -54,7 +54,8 @@ class FillLedger:
         tmp.replace(self.path)
 
     def update(self, listings: list[Listing], completed: list[dict] | None = None,
-               basis: str = "gamersberg", now: datetime | None = None) -> int:
+               basis: str = "gamersberg", now: datetime | None = None,
+               track_gone: set[str] | None = None) -> int:
         """Fold one scan in. `completed` = [{"source","id","give":[...],"want":[...]}] for ads a
         site itself marked completed. Returns how many new fills were recorded."""
         now = now or datetime.now(timezone.utc)
@@ -89,7 +90,7 @@ class FillLedger:
                     new += 1
             for key, rec in list(self.live.items()):
                 src = rec["src"]
-                if src not in seen or len(seen[src]) < MIN_FEED_FOR_GONE:
+                if src not in seen or len(seen[src]) < MIN_FEED_FOR_GONE or (track_gone is not None and src not in track_gone):
                     continue
                 exp = datetime.fromisoformat(rec["exp"]) if rec.get("exp") else None
                 if exp and exp < now:
