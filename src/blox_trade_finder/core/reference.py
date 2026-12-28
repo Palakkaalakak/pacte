@@ -7,7 +7,11 @@ profit, chains, arbitrage, gaps and account value all speak the same scale.
 """
 from __future__ import annotations
 
+import html as _html
+import json
 import logging
+import re
+import threading
 import time
 
 import httpx
@@ -28,15 +32,15 @@ ALIASES: dict[str, str] = {
     "doghouse frame break": "doghouse (frame break)",
     "ember dragon": "ember west dragon",
     "galaxy kitsune": "galaxy empyrean kitsune",
-    "glacier eagle": "eagle glacier",
-    "matrix eagle": "eagle matrix",
-    "requiem eagle": "eagle requiem",
     "magnet fruit": "magnet",
     "meme fruit": "meme-meme",
     "parrot skin": "parrot",
     "eclipse chromatic": "eclipse",
-    "vibes (frame break)": "vibe (frame break)",
+
 }
+
+_OLD_ALIASES = {"glacier eagle": "eagle glacier", "matrix eagle": "eagle matrix",
+                "requiem eagle": "eagle requiem", "vibes (frame break)": "vibe (frame break)"}
 
 _current = DEFAULT_REFERENCE
 
@@ -55,36 +59,196 @@ def set_reference(name: str) -> None:
 
 _TABLE_TTL = 600
 _cache: dict = {"at": 0.0, "table": {}}
+_table_lock = threading.Lock()
+BFV_URL = "https://bloxfruitsvalues.com"
 
 
-def fetch_bfv_table(force: bool = False) -> dict[str, dict]:
-    """bloxfruitsvalues.com's whole value list: {name (lower): {"reg", "perm", "reg_demand", "perm_demand"}}.
-    Cached for 10 minutes; an empty dict (never an exception) if the site can't be reached."""
-    if not force and _cache["table"] and time.time() - _cache["at"] < _TABLE_TTL:
-        return _cache["table"]
+_NUM_RE = r"(\d[\d,]*(?:\.\d+)?)\s*([KMBTQ]?)\b"
+_SUFFIX = {"": 1, "K": 1_000, "M": 1_000_000, "B": 1_000_000_000, "T": 1_000_000_000_000, "Q": 10**15}
+
+
+def _parse_value(num: str, suffix: str) -> int:
     try:
-        items: list[dict] = []
-        with httpx.Client(base_url="https://bloxfruitsvalues.com", headers={"user-agent": USER_AGENT}, timeout=15.0) as c:
-            page = 1
-            while page <= 10:
-                body = c.get("/api/v1/items/bloxfruits/all", params={"page": page, "limit": 100}).raise_for_status().json()
-                items += body.get("items", [])
-                if not (body.get("pagination") or {}).get("hasMore"):
-                    break
-                page += 1
-        table = {}
-        for it in items:
-            m = it.get("metadata") or {}
-            table[str(it["name"]).strip().lower()] = {
-                "reg": int(m.get("regValue") or 0), "perm": int(m.get("permValue") or 0),
-                "reg_demand": m.get("regDemand"), "perm_demand": m.get("permDemand"),
-            }
-        if table:
-            _cache.update(at=time.time(), table=table)
+        return int(float(num.replace(",", "")) * _SUFFIX[suffix.upper()])
+    except (ValueError, KeyError):
+        return 0
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", name.lower())
+
+
+def parse_bfv_item_page(page: str) -> dict | None:
+    """One bloxfruitsvalues.com item page (/bloxfruits/items/<slug>) -> {"name", "reg", "perm",
+    "reg_demand", "perm_demand"}, or None if the page shows no value (a missing item or a
+    browser-check page). "name" is the item the page itself says it is about (from its title),
+    so callers can check they landed on the right item."""
+    title_name, reg = "", 0
+    m = re.search(r"<title[^>]*>\s*(.*?)\s+Value in Blox Fruits:\s*" + _NUM_RE, page, re.I | re.S)
+    if m:
+        title_name, reg = _html.unescape(m.group(1)).strip(), _parse_value(m.group(2), m.group(3))
+    m = re.search(r"content=\"([^\"<>]{1,80}?) is worth\s+" + _NUM_RE + r"\s+in Blox Fruits", page, re.I)
+    if m:
+        title_name = title_name or _html.unescape(m.group(1)).strip()
+        reg = reg or _parse_value(m.group(2), m.group(3))
+    text = _html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(
+        r"<(script|style)\b.*?</\1>", " ", page, flags=re.S | re.I))))
+    form = text[text.find("Every form"):][:600] if "Every form" in text else ""
+    perm = 0
+    if form:
+        r = re.search(r"\bRegular\s+" + _NUM_RE, form)
+        p = re.search(r"\bPermanent\s+" + _NUM_RE, form)
+        if r and not reg:
+            reg = _parse_value(r.group(1), r.group(2))
+        if p:
+            perm = _parse_value(p.group(1), p.group(2))
+    if not reg:
+        return None
+    d = re.search(r"\bDemand\s+(\d+)\s*/\s*10\b", text)
+    demand = int(d.group(1)) if d else None
+    return {"name": title_name, "reg": reg, "perm": perm, "reg_demand": demand,
+            "perm_demand": None}
+
+
+_page_cache: dict[str, tuple[float, dict | None]] = {}
+_page_status: dict[str, str] = {}      # slug -> why the last lookup gave no value ("" when it did)
+_page_lock = threading.Lock()
+_down = {"until": 0.0, "fails": 0}     # 3 network errors in a row: skip the site for a minute
+_PAGE_HEADERS = {
+    "user-agent": USER_AGENT,
+    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "accept-language": "en-US,en;q=0.9",
+}
+
+
+def bfv_status(name: str) -> str:
+    """Why bloxfruitsvalues.com gave no value for `name` on the last try ("" = it did, or never tried)."""
+    lower = name.strip().lower()
+    base = lower[len("permanent "):] if lower.startswith("permanent ") else lower
+    with _page_lock:
+        return _page_status.get(_slug(ALIASES.get(base, base)), "") or _page_status.get(_slug(base), "")
+
+
+def fetch_bfv_item(name: str) -> dict | None:
+    """bloxfruitsvalues.com's numbers for one item, read from its item page. Cached 10 minutes
+    (misses too); None if the site has no page or no value for it, never an exception.
+    The reason for a miss is kept for `bfv_status`, so the app can show it."""
+    slug = _slug(name)
+    if not slug:
+        return None
+    with _page_lock:
+        hit = _page_cache.get(slug)
+    if hit and time.time() - hit[0] < _TABLE_TTL:
+        return hit[1]
+    if time.time() < _down["until"]:
+        return None
+    entry, status = None, ""
+    url = f"{BFV_URL}/items/{slug}"
+    for attempt in range(2):
+        try:
+            r = httpx.get(url, headers=_PAGE_HEADERS, timeout=20.0, follow_redirects=True)
+        except Exception as exc:
+            status = f"site unreachable ({type(exc).__name__})"
+            if attempt == 0:
+                time.sleep(1.0)
+                continue
+            with _page_lock:
+                _page_status[slug] = status
+            _down["fails"] += 1
+            if _down["fails"] >= 3:
+                _down.update(until=time.time() + 60, fails=0)
+            logger.warning("bloxfruitsvalues item page %s: %s", slug, status)
+            return None             # not cached, so the next lookup tries again
+        _down["fails"] = 0
+        if r.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+            time.sleep(2.0)
+            continue
+        if r.status_code == 404:
+            status = "no page on the site"
+        elif r.status_code != 200:
+            status = f"site answered HTTP {r.status_code}"
+        else:
+            entry = parse_bfv_item_page(r.text)
+            if entry is None:
+                status = "page had no value (likely the site's browser check)"
+            elif entry["name"] and _norm(entry["name"]) != _norm(name):
+                # Landed on another item (a redirect, or a slug the site uses for something else).
+                status = f"page is for {entry['name']}, not {name}"
+                entry = None
+        break
+    if status:
+        logger.warning("bloxfruitsvalues item page %s: %s", slug, status)
+    with _page_lock:
+        _page_cache[slug] = (time.time(), entry)
+        _page_status[slug] = status
+    return entry
+
+
+def parse_bfv_value_list(page: str) -> dict[str, dict]:
+    """Read the value-list cards embedded in the public Next.js page, including their alternate faces."""
+    chunks = re.finditer(r'self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)', page)
+    wire = "".join(json.loads(m[1]) for m in chunks)
+    decoder = json.JSONDecoder()
+    table = {}
+
+    def number(face):
+        match = re.fullmatch(_NUM_RE, str(face.get("value", "")).strip(), re.I)
+        return _parse_value(*match.groups()) if match else 0
+
+    for match in re.finditer(r'"items"\s*:\s*(?=\[\{)', wire):
+        try:
+            cards, _ = decoder.raw_decode(wire, match.end())
+        except ValueError:
+            continue
+        for card in cards:
+            if not isinstance(card, dict) or not str(card.get("href", "")).startswith(("/bloxfruits/items/", "/items/")):
+                continue
+            name = card.get("name")
+            if not isinstance(name, str):
+                continue
+            faces = card.get("faces") or {}
+            regular, permanent = faces.get("Regular") or card, faces.get("Permanent") or {}
+            reg, perm = number(regular), number(permanent)
+            if reg or perm:
+                table[name.strip().lower()] = {"name": name, "reg": reg, "perm": perm,
+                                               "reg_demand": regular.get("demand"),
+                                               "perm_demand": permanent.get("demand")}
+    return table
+
+
+class BfvPageTable(dict):
+    """Public bulk prices, with cached individual-page lookups for missing items."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get(self, key, default=None):
+        if key not in self:
+            entry = fetch_bfv_item(key)
+            if entry is None:
+                return default
+            self[key] = entry
+        return dict.get(self, key, default)
+
+
+def fetch_bfv_table(force: bool = False) -> BfvPageTable:
+    with _table_lock:
+        if not force and _cache["table"] and time.monotonic() - _cache["at"] < _TABLE_TTL:
+            return _cache["table"]
+        try:
+            response = httpx.get(f"{BFV_URL}/value-list", headers=_PAGE_HEADERS, timeout=8.0, follow_redirects=True)
+            table = BfvPageTable(parse_bfv_value_list(response.raise_for_status().text))
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+            logger.warning("BFV public value list unavailable: %s", exc)
+            table = BfvPageTable()
+        if not len(table) and len(_cache["table"]):
+            table = _cache["table"]  # keep last successful prices during a transient failure
+        _cache.update(at=time.monotonic(), table=table)
         return table
-    except Exception as exc:
-        logger.warning("bloxfruitsvalues value table unavailable: %s: %s", type(exc).__name__, exc)
-        return _cache["table"]
 
 
 def bfv_value(name: str, table: dict[str, dict]) -> tuple[int, int | None]:
@@ -92,15 +256,13 @@ def bfv_value(name: str, table: dict[str, dict]) -> tuple[int, int | None]:
     lower = name.strip().lower()
     perm = lower.startswith("permanent ")
     base = lower[len("permanent "):] if perm else lower
-    for key in (ALIASES.get(base, base), base):
+    keys = (ALIASES.get(base, base), base, _OLD_ALIASES.get(base, base), lower)
+    for key in dict.fromkeys(keys):
         entry = table.get(key)
         if entry:
-            v = entry["perm"] if perm else entry["reg"]
-            if v > 0:
-                return v, entry["perm_demand"] if perm else entry["reg_demand"]
-    entry = table.get(lower)             # names that are their own entry, e.g. "Permanent Dragon Token"
-    if entry and entry["reg"] > 0:
-        return entry["reg"], entry["reg_demand"]
+            form = "perm" if perm and key != lower else "reg"
+            if entry[form] > 0:
+                return entry[form], entry[f"{form}_demand"]
     return 0, None
 
 
@@ -109,12 +271,16 @@ def apply_reference(listings: list[Listing], reference: str, table: dict[str, di
     Copies (the originals are shared catalog objects). Items the site doesn't price are left alone."""
     if reference != BFV:
         return listings
-    table = fetch_bfv_table() if table is None else table
-    if not table:
-        return listings
     cache: dict[str, CatalogItem] = {}
 
-    def stamp(item: CatalogItem) -> CatalogItem:
+    def stamp(item: CatalogItem, source: str) -> CatalogItem:
+        # A BFV listing already carries BFV's exact variant price and demand.
+        # Only look up a value when the feed did not provide one or the listing is from another site.
+        nonlocal table
+        if source == BFV and item.values.get(BFV, 0) > 0:
+            return item
+        if table is None:
+            table = dict(fetch_bfv_table())  # scans must not issue per-item HTTP requests
         hit = cache.get(item.name)
         if hit is None:
             value, demand = bfv_value(item.name, table)
@@ -128,4 +294,10 @@ def apply_reference(listings: list[Listing], reference: str, table: dict[str, di
             cache[item.name] = hit
         return hit
 
-    return [l.model_copy(update={"give": [stamp(i) for i in l.give], "want": [stamp(i) for i in l.want]}) for l in listings]
+    return [
+        listing.model_copy(update={
+            "give": [stamp(item, listing.source) for item in listing.give],
+            "want": [stamp(item, listing.source) for item in listing.want],
+        })
+        for listing in listings
+    ]

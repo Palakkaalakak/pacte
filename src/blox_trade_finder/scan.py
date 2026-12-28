@@ -18,6 +18,7 @@ from blox_trade_finder.core.normalize import (
     build_listings_bfv,
     check_inventory_names,
     inventory_counts,
+    resolved_inventory_name,
 )
 from blox_trade_finder.core.overrides import apply_overrides
 from blox_trade_finder.core.reference import apply_reference, get_reference
@@ -81,6 +82,7 @@ def run_scan(
     bfv_store: dict | None = None,
     catalog_fresh: bool | None = None,
     bfv_latest: int | None = None,
+    bfv_full_book: bool = False,
     extra_latest: bool = False,
     max_age_minutes: float | None = None,
     reference: str | None = None,
@@ -98,7 +100,7 @@ def run_scan(
     bfv = BloxFruitsValuesSource(request_interval, bfv_workers)
     extras = {sid: EXTRA_SITES[sid](max(request_interval, 0.25)) for sid in sources if sid in EXTRA_SITES}
     try:
-        item_names = [entry.name for entry in inventory.items]
+        item_names = [resolved_inventory_name(entry) for entry in inventory.items]
 
         def _fetch_gb() -> list[dict]:
             if not use_gb:
@@ -116,10 +118,12 @@ def run_scan(
             return gamersberg.fetch_listings_raw(fresh=fresh)
 
         def _fetch_bfv() -> list[dict]:
-            if use_bfv and bfv_latest:
+            if use_bfv and (bfv_latest or bfv_full_book):
                 # Live polling: one request for the site's newest ads (any item); the matcher
                 # still only keeps trades YOU can make from your inventory.
-                return bfv.fetch_latest_raw(bfv_latest)
+                if bfv_full_book and not bfv_latest:
+                    return bfv.fetch_public_raw()
+                return bfv.fetch_latest_raw(bfv_latest) if bfv_latest else []
             if not (use_bfv and item_names):
                 return []
 

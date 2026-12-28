@@ -9,6 +9,10 @@
       "qty": 1
     },
     {
+      "name": "Celebration Bomb",
+      "qty": 1
+    },
+    {
       "name": "Torment Pain",
       "qty": 3
     },
@@ -21,24 +25,24 @@
       "qty": 3
     },
     {
+      "name": "Requiem Eagle",
+      "qty": 1
+    },
+    {
       "name": "Rose Quartz Diamond",
       "qty": 3
     },
     {
       "name": "Gravity",
-      "qty": 2
+      "qty": 4
     },
     {
-      "name": "Blizzard",
-      "qty": 1
-    },
-    {
-      "name": "Buddha",
+      "name": "Control",
       "qty": 1
     },
     {
       "name": "T-Rex",
-      "qty": 3
+      "qty": 1
     },
     {
       "name": "Dough",
@@ -50,11 +54,11 @@
     },
     {
       "name": "Portal",
-      "qty": 2
+      "qty": 3
     },
     {
       "name": "Scarlet Ghost",
-      "qty": 1
+      "qty": 2
     },
     {
       "name": "Hellfire Gas",
@@ -69,12 +73,20 @@
       "qty": 1
     },
     {
-      "name": "Lightning",
+      "name": "Tiger",
       "qty": 1
     },
     {
-      "name": "Venom",
+      "name": "Buddha",
       "qty": 2
+    },
+    {
+      "name": "Yeti",
+      "qty": 2
+    },
+    {
+      "name": "Venom",
+      "qty": 1
     }
   ]
 }

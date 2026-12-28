@@ -23,7 +23,6 @@ class TradeSource(ABC):
     ) -> list[dict]:
         """Raw trades from this source. `item_names` (your inventory) is a hint,
         not a hard filter contract: a full-feed source (like Gamersberg) can
-        ignore it and return everything; a source too large to page through in
-        full (like bloxfruitsvalues.com's 200k+ trade ads) uses it to run one
-        targeted query per owned item instead."""
+        ignore it and return everything; other sources can use it to filter
+        a bounded feed to listings relevant to the inventory."""
         ...

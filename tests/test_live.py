@@ -198,3 +198,36 @@ def test_live_feed_drops_old_rows_and_marks_only_new_ones() -> None:
     by = {r["url"]: r for r in rows}
     assert by["u3"]["first_seen"] is not None                  # found after the baseline scan -> highlighted
     assert by["u1"]["first_seen"] is None                      # part of the first scan -> not green
+
+
+def test_offer_search_can_use_new_live_listings_even_if_normal_goals_hide_them():
+    from collections import Counter
+    from blox_trade_finder.core.arbitrage import search_offers
+    from blox_trade_finder.models import CatalogItem, Listing
+
+    def offer(tid, names):
+        item = lambda name: CatalogItem(id=1, name=name, values={"gamersberg": 10})
+        return Listing(id=tid, source="bloxfruitsvalues", url=f"https://bloxfruitsvalues.com/trades/{tid}",
+                       poster_name="test", poster_rating=0, give=[item(name) for name in names], want=[item("Dough")],
+                       wfl={}, created_at=datetime.now(timezone.utc))
+    snapshots = iter([[offer("single", ["Venom"])], [offer("bundle", ["Venom", "Permanent Portal"])]])
+    ages = []
+    def scan(*args, **kwargs):
+        ages.append(kwargs["max_age_minutes"])
+        return ScanResult(matches=[], name_warnings=[], listings=next(snapshots))
+    worker = LiveWorker(inventory=Inventory(items=[InventoryEntry(name="Dough")]), goals=Goals(want_item="Kitsune"),
+                        sources=["bloxfruitsvalues"], notify_cfg={}, max_age_minutes=5, scan_age_minutes=30,
+                        chain_cfg=None, scan_fn=scan)
+    def hits(mode):
+        snap = worker.snapshot()
+        assert snap["view"]["count"] == 0
+        return [listing.id for listing, _, _ in search_offers(
+            snap["listings"][1], Counter(dough=1), value_basis="gamersberg",
+            receive=Counter({"venom": 1, "permanent portal": 1}), receive_mode=mode,
+        )]
+    worker._scan_once()
+    assert hits("any") == ["single"]
+    assert hits("exact") == []
+    worker._scan_once()
+    assert hits("exact") == ["bundle"]
+    assert ages == [30, 30]

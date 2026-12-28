@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from blox_trade_finder.core.arbitrage import MIN_CLASS_ITEMS, SITE_VALUE_KEYS, item_class
 from blox_trade_finder.core.normalize import resolved_inventory_name
-from blox_trade_finder.core.reference import BFV, bfv_value, fetch_bfv_table, get_reference
+from blox_trade_finder.core.reference import BFV, bfv_status, bfv_value, fetch_bfv_table, get_reference
 from blox_trade_finder.models import Catalog, Inventory
 
 BASES = ("gamersberg", "fruityblox", "bloxfruit")
@@ -17,6 +17,7 @@ class ValuedItem:
     qty: int
     unit: int       # value of one copy (0 = unknown / not in catalog)
     known: bool
+    note: str = ""  # why the chosen source gave no number, when it didn't
 
     @property
     def total(self) -> int:
@@ -72,6 +73,10 @@ def value_inventory(
         for site, m in (site_maps or {}).items():
             if m.get(key, 0) > 0:
                 merged_values[site] = m[key]
+        if basis == BFV:
+            # Only the site's own value page counts. Prices harvested from its trade ads (what
+            # posters' items were listed at) can be days old and differ from the site's value.
+            merged_values.pop(BFV, None)
         if table:
             bv, _ = bfv_value(name, table)
             if bv > 0:
@@ -81,13 +86,25 @@ def value_inventory(
             unit = _highest_adjusted(merged_values, cls, basis, inflation or {}, wide_inflation or {})
         else:
             unit = item_unit_value(merged_values, basis) if (item or merged_values) else 0
+        note = ""
+        if unit <= 0 and basis == BFV:
+            # bloxfruitsvalues.com chosen but it gave no number: don't pass off other sites' prices
+            # as its own; leave the item unpriced and say why.
+            note = bfv_status(name) or "not on bloxfruitsvalues.com"
+        elif unit <= 0 and any(v > 0 for v in merged_values.values()):
+            # The chosen source has no number for this item: fall back to the mean of the sources
+            # that do price it, rather than counting a real item as 0.
+            unit = item_unit_value(merged_values, "average")
+            note = "average of the other sites"
         if item is None and unit > 0:
             item = True  # priced by a site even though Gamersberg's catalog lacks the name
         if custom_values and name.strip().lower() in custom_values:
             unit = custom_values[name.strip().lower()][1]
             item = item or True  # known via the override even if the catalog lacks it
+            note = "custom value"
         if key in merged:
             merged[key].qty += entry.qty
         else:
-            merged[key] = ValuedItem(item.name if item is not None and item is not True else name, entry.qty, unit, item is not None and unit > 0)
+            merged[key] = ValuedItem(item.name if item is not None and item is not True else name, entry.qty, unit,
+                                     item is not None and unit > 0, note)
     return sorted(merged.values(), key=lambda v: -v.total)

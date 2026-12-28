@@ -234,6 +234,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Gamersberg is scanned deeply (hundreds of pages, cached between runs).",
         "it": "Gamersberg viene scansionato in profondità (centinaia di pagine, con cache tra le esecuzioni).",
     },
+    "bfv_public_feed_limit": {
+        "en": "Scans up to 50 of the newest public Blox Fruits Values listings. Older pages require sign-in on that site.",
+        "it": "Blox Fruits Values controlla fino a 50 degli annunci pubblici più recenti. Per le pagine precedenti è necessario accedere al sito.",
+    },
     "progress_gb_deep": {
         "en": "Deep-scanning Gamersberg... (page {page}, {new} new trades)",
         "it": "Scansione profonda di Gamersberg... (pagina {page}, {new} nuovi scambi)",
@@ -343,8 +347,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "it": "Recupero annunci Gamersberg in background...",
     },
     "progress_bfv": {
-        "en": "Querying bloxfruitsvalues.com... ({done}/{total}: {name})",
-        "it": "Interrogazione bloxfruitsvalues.com... ({done}/{total}: {name})",
+        "en": "Checking public Blox Fruits Values listings... ({done}/{total}: {name})",
+        "it": "Controllo degli annunci pubblici di Blox Fruits Values... ({done}/{total}: {name})",
     },
     "progress_wait_gamersberg": {
         "en": "Waiting for Gamersberg trade feed...",
@@ -986,10 +990,11 @@ with st.expander("💰 Account value"):
                     "Each": format_value(r.unit) if r.known else "?",
                     "Total": format_value(r.total) if r.known else "?",
                     "Share": f"{r.total / _total:.0%}" if _total and r.known else "",
+                    "Note": r.note,
                 } for r in _rows]),
                 use_container_width=True, hide_index=True,
             )
-            _unknown = [r.name for r in _rows if not r.known]
+            _unknown = [f"{r.name} ({r.note})" if r.note else r.name for r in _rows if not r.known]
             if _unknown:
                 st.warning("No value found for: " + ", ".join(_unknown) + " (counted as 0).")
 
@@ -1154,6 +1159,9 @@ selected_sources = st.multiselect(
 if use_periphery:
     selected_sources = [*selected_sources, *PERIPHERY_SITES]
 
+if "bloxfruitsvalues" in selected_sources:
+    st.caption(t("bfv_public_feed_limit"))
+
 # ------------------------------------------------------------------- action
 find_clicked = st.button(t("find_trades"), type="primary", use_container_width=True)
 st.number_input(
@@ -1177,6 +1185,59 @@ with st.expander("🛠 Debug: delayed alarm"):
             time.sleep(1)
         _ph.empty()
         _play_alarm(1)
+
+# Search controls run before worker setup so the requested age is included on the first poll.
+with st.expander("SEARCH FOR — specific fruits or exact offers"):
+    from blox_trade_finder.core.normalize import resolved_inventory_name
+
+    st.caption("Type to find an item in the dropdown. Physical and Permanent items are separate.")
+    _search_items = sorted(set(_catalog_names()) | {resolved_inventory_name(item) for item in real_inventory.items}, key=str.casefold)
+    _receive_names = st.multiselect("I want to receive", _search_items, key="search_receive_items")
+    _search_mode = st.radio(
+        "Match mode", ["Any", "Exact"], horizontal=True, key="search_receive_mode",
+        help="Any: at least one selected item at its chosen quantity, with extras allowed. "
+             "Exact: all selected items together, with exactly those quantities and no extras.",
+    )
+    _owned_names = sorted({resolved_inventory_name(item) for item in real_inventory.items}, key=str.casefold)
+    _pay_names = st.multiselect("Exact items I want to give (optional)", _owned_names, key="search_pay_items")
+
+    def _search_quantities(names, side):
+        return Counter({name.lower(): st.number_input(
+            f"{side}: {name} quantity", min_value=1, value=1, step=1, key=f"search_qty_{side}_{name}",
+        ) for name in names})
+
+    _receive = _search_quantities(_receive_names, "Receive")
+    _pay = _search_quantities(_pay_names, "Give")
+    _search_basis = st.selectbox("Value basis", [reference, next(b for b in REFERENCES if b != reference)],
+                                 format_func=lambda b: REFERENCE_LABELS[b], key="search_offer_basis")
+    _loss_mode = st.selectbox("Maximum loss", ["No limit", "Use cap"], key="search_loss_mode")
+    _loss_flat = st.number_input("Loss cap (millions of trade value)", min_value=0.0, value=None, step=1.0,
+                                disabled=_loss_mode == "No limit", key="search_loss_flat")
+    _loss_pct = st.number_input("Loss cap (% of what you give)", min_value=0.0, value=None, step=1.0,
+                               disabled=_loss_mode == "No limit", key="search_loss_pct")
+    _search_age = st.number_input("Maximum listing age (minutes; 0 = any)", min_value=0, value=30, key="search_offer_age")
+    _search_live = st.checkbox("Keep SEARCH FOR running in Live mode", key="search_offer_live")
+    _search_clicked = st.button("Search for offers", type="primary", key="search_offer_submit")
+    _search_settings = dict(
+        value_basis=_search_basis, receive=_receive, pay=_pay, receive_mode=_search_mode.lower(),
+        max_loss=round(_loss_flat * 1_000_000) if _loss_mode == "Use cap" and _loss_flat is not None else None,
+        max_loss_pct=_loss_pct / 100 if _loss_mode == "Use cap" and _loss_pct is not None else None,
+        max_age_minutes=_search_age or None,
+    )
+    _search_error = None
+    if not real_inventory.items:
+        _search_error = "Add your inventory first."
+    elif not _receive and not _pay:
+        _search_error = "Select at least one item to receive or give."
+    elif _loss_mode == "Use cap" and _loss_flat is None and _loss_pct is None:
+        _search_error = "Enter at least one loss cap. Use 0 to require break-even or better."
+    if _search_live:
+        if not live_mode:
+            st.info("Turn on Live mode above to start continuous offer search.")
+        elif _search_error:
+            st.info(_search_error)
+    _offer_results = st.container()
+
 
 # Live checker runs in a background thread (see live.py) so manual scans and
 # chain searches never interrupt it. Settings are re-synced on every rerun.
@@ -1214,6 +1275,8 @@ def _live_scan_age() -> float | None:
         limits.append(ss.get("chain_max_age", 5))
     if ss.get("arb_auto"):
         limits.append(ss.get("arb_age", 10) or None)
+    if _search_live and not _search_error:
+        limits.append(_search_age or None)
     return None if any(l is None for l in limits) else max(limits)
 
 
@@ -1521,6 +1584,117 @@ with st.expander(t("chain_header"), expanded=False):
 
     st.fragment(run_every=3 if worker is not None else None)(_chain_panel)()
 
+# ----------------------------------------------------- focused offer search
+
+def _items_text(items) -> str:
+    return ", ".join(f"{qty}× {name}" if qty > 1 else name for name, qty in Counter(i.name for i in items).items())
+
+
+def _scan_opportunity_book(age, basis):
+    return run_scan(
+        inventory, Goals(any=True), sources=selected_sources, deep=True, fresh=True,
+        catalog_fresh=False, gb_max_pages=30, bfv_full_book=True, max_age_minutes=age or None,
+        custom_values=custom_values, reference="bloxfruitsvalues" if basis == "bloxfruitsvalues" else reference,
+    ).listings
+
+
+def _offer_rows(book, settings):
+    from blox_trade_finder.core.arbitrage import search_offers
+    from blox_trade_finder.core.normalize import inventory_counts
+
+    hits = search_offers(book, inventory_counts(real_inventory), **settings)
+    return [{
+        "You give": _items_text(listing.want), "You get": _items_text(listing.give),
+        "Net value": format_value(receive - cost) if receive is not None and cost is not None else "Not fully priced",
+        "Site": SITE_LABELS.get(listing.source, listing.source), "Age": _posted_ago(listing.created_at),
+        "Offer": listing.url,
+    } for listing, cost, receive in hits[:100]]
+
+
+if _search_clicked:
+    st.session_state.pop("targeted_trade_rows", None)
+    if _search_error:
+        _offer_results.error(_search_error)
+    else:
+        try:
+            with _offer_results, st.spinner("Searching current offers..."):
+                book = _scan_opportunity_book(_search_age, _search_basis)
+                st.session_state["targeted_trade_rows"] = _offer_rows(book, _search_settings)
+        except Exception as exc:
+            _offer_results.error(str(exc))
+
+
+def _offer_panel() -> None:
+    if _search_live and worker is not None and not _search_error:
+        snap = worker.snapshot()
+        current = snap["listings"]
+        if not current:
+            st.caption("Watching for offers — waiting for the first live scan…")
+            return
+        book = [listing for listing in current[1] if listing.source in selected_sources]
+        if _search_basis == "bloxfruitsvalues" and reference != _search_basis:
+            from blox_trade_finder.core.reference import apply_reference
+            book = apply_reference(book, _search_basis)
+        rows = _offer_rows(book, _search_settings)
+        st.caption(f"Watching for offers — {len(rows)} shown from the latest live listings.")
+    elif "targeted_trade_rows" in st.session_state:
+        rows = st.session_state["targeted_trade_rows"]
+    else:
+        return
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, column_config={"Offer": st.column_config.LinkColumn()})
+    else:
+        st.info("No fixed offers matched your inventory, selected items, age and loss limits in the listings scanned.")
+
+
+with _offer_results:
+    st.fragment(run_every=3 if _search_live and worker is not None and not _search_error else None)(_offer_panel)()
+
+
+with st.expander("Cross-site opportunity finder — two actual offers"):
+    from blox_trade_finder.core.arbitrage import find_cross_site_opportunities
+
+    st.caption("Finds a first trade you can pay for and a second trade on another site that wants exactly "
+               "the items you receive. Profit is estimated on one value basis. Each row is a separate plan; "
+               "confirm both listings are still available before starting.")
+    with st.form("cross_site_opportunities"):
+        _opp_basis = st.selectbox("Value basis", [reference, next(b for b in REFERENCES if b != reference)],
+                                  format_func=lambda b: REFERENCE_LABELS[b], key="opportunity_basis")
+        _opp_pct = st.number_input("Minimum net gain (%)", min_value=0.0, value=5.0, step=1.0)
+        _opp_age = st.number_input("Maximum age of either listing (minutes; 0 = any)", min_value=0, value=30)
+        _opp_clicked = st.form_submit_button("Find executable opportunities", type="primary")
+    if _opp_clicked:
+        st.session_state.pop("cross_site_trade_rows", None)
+        if not real_inventory.items:
+            st.warning("Add your inventory first.")
+        elif len(selected_sources) < 2:
+            st.warning("Select at least two sites to compare.")
+        else:
+            try:
+                with st.spinner("Comparing actual offers across the selected sites..."):
+                    _opp_book = _scan_opportunity_book(_opp_age, _opp_basis)
+                    from blox_trade_finder.core.normalize import inventory_counts
+                    _opps = find_cross_site_opportunities(
+                        _opp_book, inventory_counts(real_inventory), value_basis=_opp_basis,
+                        min_pct=_opp_pct / 100, max_age_minutes=_opp_age or None,
+                    )
+                st.session_state["cross_site_trade_rows"] = [{
+                    "Start with": _items_text(o.buy.want), "Intermediate basket": _items_text(o.buy.give),
+                    "End with": _items_text(o.sell.give), "Estimated gain": f"{format_value(o.profit)} ({o.profit_pct:+.1%})",
+                    "First site": SITE_LABELS.get(o.buy.source, o.buy.source), "Step 1": o.buy.url,
+                    "Second site": SITE_LABELS.get(o.sell.source, o.sell.source), "Step 2": o.sell.url,
+                } for o in _opps]
+            except Exception as exc:
+                st.error(t("scan_failed", error=f"{type(exc).__name__}: {exc}"))
+    if "cross_site_trade_rows" in st.session_state:
+        _rows_opp = st.session_state["cross_site_trade_rows"]
+        if _rows_opp:
+            st.dataframe(pd.DataFrame(_rows_opp), hide_index=True,
+                         column_config={k: st.column_config.LinkColumn() for k in ("Step 1", "Step 2")})
+        else:
+            st.info("No executable two-offer opportunities met these limits in the listings scanned.")
+
+
 # ---------------------------------------------------------------- arbitrage
 with st.expander("⚖️ Price gaps & trades to do"):
     st.markdown(
@@ -1577,17 +1751,13 @@ with st.expander("⚖️ Price gaps & trades to do"):
         else:
             from blox_trade_finder.core.normalize import inventory_counts as _inv_counts
             try:
-                cached = _reusable_listings(arb_age or None, {"gamersberg", "bloxfruitsvalues"})
-                if cached is not None:
-                    _alist = cached
-                else:
-                    with st.spinner(t("progress_start")):
-                        _ares = run_scan(
-                            inventory, Goals(any=True), sources=sorted(set(selected_sources) | {"gamersberg", "bloxfruitsvalues"}),
-                            deep=True, gb_max_pages=INTERACTIVE_GB_MAX_PAGES, custom_values=custom_values,
-                            max_age_minutes=arb_age or None,
-                        )
-                    _alist = _ares.listings
+                with st.spinner(t("progress_start")):
+                    _ares = run_scan(
+                        inventory, Goals(any=True), sources=sorted(set(selected_sources) | {"gamersberg", "bloxfruitsvalues"}),
+                        deep=True, gb_max_pages=INTERACTIVE_GB_MAX_PAGES, custom_values=custom_values,
+                        max_age_minutes=arb_age or None, bfv_full_book=True, reference="bloxfruitsvalues",
+                    )
+                _alist = _ares.listings
                 st.session_state["arb_view3"] = build_arb_view(
                     _alist, cfg=_arb_cfg(), inventory_counts=_inv_counts(inventory), scam_cfg=scam_cfg,
                 )
