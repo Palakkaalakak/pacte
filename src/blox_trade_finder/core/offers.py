@@ -46,14 +46,15 @@ def possible_offers(
     vals = item_values(listings or [], basis)
     agg: dict[tuple, dict] = {}
 
-    def add(kind, give, get, f, ratio, key_extra=""):
+    def add(kind, give, get, f, ratio, profit, key_extra=""):
         k = (kind, tuple(map(tuple, give)), tuple(map(tuple, get)))
         a = agg.setdefault(k, {"kind": kind, "give": give, "get": get, "score": 0.0, "n": 0, "conf": 0,
-                               "ratios": [], "last": None, "gv": 0, "wv": 0})
+                               "ratios": [], "profits": [], "last": None, "gv": 0, "wv": 0})
         a["score"] += WEIGHT[f["how"]]
         a["n"] += 1
         a["conf"] += f["how"] == "completed"
         a["ratios"].append(ratio)
+        a["profits"].append(profit)
         at = datetime.fromisoformat(f["at"])
         a["last"] = at if a["last"] is None or at > a["last"] else a["last"]
         a["gv"], a["wv"] = f.get("gv", 0), f.get("wv", 0)
@@ -69,7 +70,7 @@ def possible_offers(
         if not wv or not gv:
             continue
         if all(inv_counts[n] >= q for n, q in need.items()):
-            add("Exact replay", [[n, q] for n, q in f["wanted"]], f["gave"], f, ratio)
+            add("Exact replay", [[n, q] for n, q in f["wanted"]], f["gave"], f, ratio, gv - wv)
             continue
         # similar: one inventory item (or a pair) worth ~ the same as what the filled ad asked for
         for r in (1, 2):
@@ -77,7 +78,7 @@ def possible_offers(
                 v = sum(vals.get(n, 0) for n, _ in combo)
                 if v and abs(v - wv) / wv <= fair_band:
                     give = [[n, 1] for n, _ in combo]
-                    add("Similar value", give, f["gave"], f, gv / v)
+                    add("Similar value", give, f["gave"], f, gv / v, gv - v)
 
     rows = []
     for a in agg.values():
@@ -90,12 +91,12 @@ def possible_offers(
         rows.append({
             "Likelihood": _tier(a["score"]), "Type": a["kind"],
             "You give": _fmt(a["give"]), "You get": _fmt(a["get"]),
-            "Value you get / give": round(ratio, 2),
+            "Profit": int(statistics.median(a["profits"])),
             "Similar ads filled": a["n"], "Confirmed": a["conf"],
             "Last filled": f"{ago:.0f}h ago" if ago >= 1 else "<1h ago",
             "_score": a["score"] + (0.5 if a["kind"] == "Exact replay" else 0),
         })
-    rows.sort(key=lambda r: (r["_score"], r["Value you get / give"]), reverse=True)
+    rows.sort(key=lambda r: (r["_score"], r["Profit"]), reverse=True)
     for r in rows:
         del r["_score"]
     return rows[:limit]
