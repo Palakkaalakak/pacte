@@ -14,6 +14,7 @@ from itertools import combinations
 from blox_trade_finder.core.fills import FillLedger
 from blox_trade_finder.models import Listing
 
+SITE_NAMES = {"gamersberg": "Gamersberg", "bloxfruitsvalues": "bloxfruitsvalues.com"}
 WEIGHT = {"completed": 1.0, "gone": 0.5}
 
 
@@ -49,14 +50,16 @@ def possible_offers(
     def add(kind, give, get, f, ratio, profit, key_extra=""):
         k = (kind, tuple(map(tuple, give)), tuple(map(tuple, get)))
         a = agg.setdefault(k, {"kind": kind, "give": give, "get": get, "score": 0.0, "n": 0, "conf": 0,
-                               "ratios": [], "profits": [], "last": None, "gv": 0, "wv": 0})
+                               "ratios": [], "profits": [], "last": None, "sites": set(), "url": None, "gv": 0, "wv": 0})
         a["score"] += WEIGHT[f["how"]]
         a["n"] += 1
         a["conf"] += f["how"] == "completed"
         a["ratios"].append(ratio)
         a["profits"].append(profit)
         at = datetime.fromisoformat(f["at"])
-        a["last"] = at if a["last"] is None or at > a["last"] else a["last"]
+        if a["last"] is None or at > a["last"]:
+            a["last"], a["url"] = at, f.get("url")
+        a["sites"].add(SITE_NAMES.get(f.get("src"), f.get("src") or "?"))
         a["gv"], a["wv"] = f.get("gv", 0), f.get("wv", 0)
 
     mine = [(n, q) for n, q in inv_counts.items() if q > 0]
@@ -94,6 +97,7 @@ def possible_offers(
             "Profit": int(statistics.median(a["profits"])),
             "Similar ads filled": a["n"], "Confirmed": a["conf"],
             "Last filled": f"{ago:.0f}h ago" if ago >= 1 else "<1h ago",
+            "Website": ", ".join(sorted(a["sites"])), "Link": a["url"] or "",
             "_score": a["score"] + (0.5 if a["kind"] == "Exact replay" else 0),
         })
     rows.sort(key=lambda r: (r["_score"], r["Profit"]), reverse=True)

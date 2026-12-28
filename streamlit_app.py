@@ -1874,7 +1874,8 @@ with st.expander("⚖️ Price gaps & trades to do"):
             st.caption(f"{_v['fills']} filled ad(s) on record, {_v['watching']} being watched"
                        + (f" - updated {time.strftime('%H:%M:%S', time.localtime(_v['ts']))}" if _v.get("scan") else ""))
             if _v["rows"]:
-                st.dataframe(pd.DataFrame(_v["rows"]), use_container_width=True, hide_index=True, key="offers_table")
+                st.dataframe(pd.DataFrame(_v["rows"]), use_container_width=True, hide_index=True, key="offers_table",
+                             column_config={"Link": st.column_config.LinkColumn("Link", display_text="open")})
             else:
                 st.info("No offers yet. Leave the live checker on (or run scans) so the app can see ads get "
                         "filled - the list fills in by itself.")
