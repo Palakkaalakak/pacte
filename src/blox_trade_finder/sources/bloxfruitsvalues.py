@@ -6,7 +6,7 @@ from typing import Callable
 
 import httpx
 
-from blox_trade_finder.core.reference import ADS_VALUES, ALIASES
+from blox_trade_finder.core.reference import ALIASES, listing_values, record_bfv_values
 from blox_trade_finder.http_client import RateLimiter, make_client, request_with_retry
 from blox_trade_finder.sources.age import to_epoch
 from blox_trade_finder.sources.base import TradeSource
@@ -51,9 +51,6 @@ def _num(x) -> int:
 def _adapt_item(it: dict) -> dict:
     """v2 listing line item -> the v1 trade-ad item shape the normalizer understands."""
     mid = _num(it.get("mid"))
-    if mid > 0 and it.get("name"):
-        perm = str(it.get("valueKey") or "").lower().startswith("permanent")
-        ADS_VALUES[("permanent " if perm else "") + it["name"].strip().lower()] = mid
     meta = {"regValue": mid, "value": mid, "regDemand": it.get("demand") or 0, "regTrend": "unknown"}
     name = (it.get("name") or "Unknown Item").strip()
     permanent = str(it.get("valueKey") or "").lower().startswith("permanent")
@@ -167,7 +164,9 @@ class BloxFruitsValuesSource(TradeSource):
             listings = body["listings"]
             if not isinstance(listings, list):
                 raise TypeError("expected a listings array")
-            return [adapt_listing(ad) for ad in listings if ad.get("id")]
+            ads = [adapt_listing(ad) for ad in listings if ad.get("id")]
+            record_bfv_values(listing_values(listings))
+            return ads
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise httpx.DecodingError("Unexpected BFV listings response", request=resp.request) from exc
 

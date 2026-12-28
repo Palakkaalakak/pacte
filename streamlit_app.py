@@ -757,6 +757,21 @@ st.write(t("intro"))
 # account value). bloxfruitsvalues.com is the default; switch back to Gamersberg any time.
 reference = DEFAULT_REFERENCE   # fixed: every value in the app is bloxfruitsvalues.com's
 st.caption("Values everywhere in the app: **bloxfruitsvalues.com** (fixed).")
+with st.expander("💾 Load all bloxfruitsvalues.com prices (use this if items show no value)"):
+    from blox_trade_finder.core.reference import ADS_VALUES, import_bfv_page, load_bfv_book
+    st.markdown("The site blocks apps from its price list, but not you. Open "
+                "[its value list](https://bloxfruitsvalues.com/value-list), press **Ctrl+S**, then drop the "
+                "saved .html file here. Prices are kept for 7 days and newer ones from live ads replace them.")
+    _vl_file = st.file_uploader("Saved value-list page", type=["html", "htm"], key="bfv_page")
+    if _vl_file is not None and st.session_state.get("_bfv_page_id") != _vl_file.file_id:
+        _vl_n = import_bfv_page(_vl_file.getvalue().decode("utf-8", "replace"))
+        st.session_state["_bfv_page_id"] = _vl_file.file_id
+        if _vl_n:
+            st.success(f"Loaded {_vl_n} prices.")
+        else:
+            st.error("No prices found in that file. Make sure the list had finished loading before you saved it.")
+    load_bfv_book()
+    st.caption(f"{len(ADS_VALUES)} bloxfruitsvalues.com prices saved.")
 set_reference(reference)
 if st.session_state.get("_ref_prev") != reference:
     # a new reference: the value-basis pickers should follow it instead of keeping the old default

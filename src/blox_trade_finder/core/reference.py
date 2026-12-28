@@ -16,6 +16,7 @@ import time
 
 import httpx
 
+from blox_trade_finder.cache import CACHE_DIR
 from blox_trade_finder.http_client import USER_AGENT
 from blox_trade_finder.models import CatalogItem, Listing
 
@@ -48,6 +49,81 @@ _current = DEFAULT_REFERENCE
 # value; "permanent x" for permanent forms). Fills the gaps in its value list (e.g. Moonstone Ice,
 # Hellfire Gas), so every item stays on ONE scale: the site's.
 ADS_VALUES: dict[str, int] = {}
+# Every price seen is also saved with its date, so blocked pages and restarts don't lose it.
+BOOK_PATH = CACHE_DIR / "bfv_values.json"
+BOOK_MAX_AGE = 7 * 86400
+_book_at: dict[str, float] = {}
+_book = {"loaded": False, "saved": 0.0}
+_book_lock = threading.RLock()
+
+
+def load_bfv_book() -> None:
+    """Load saved prices once per process and drop the ones older than BOOK_MAX_AGE."""
+    with _book_lock:
+        if not _book["loaded"]:
+            _book["loaded"] = True
+            try:
+                for name, (value, at) in json.loads(BOOK_PATH.read_text(encoding="utf-8")).items():
+                    if value > 0 and name not in ADS_VALUES:
+                        ADS_VALUES[name], _book_at[name] = int(value), float(at)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                logger.warning("saved BFV prices unreadable: %s", exc)
+        cutoff = time.time() - BOOK_MAX_AGE
+        for name in [n for n, at in _book_at.items() if at < cutoff]:
+            ADS_VALUES.pop(name, None)
+            _book_at.pop(name, None)
+
+
+def record_bfv_values(values: dict[str, int], force_save: bool = False) -> None:
+    """Remember bloxfruitsvalues.com prices ({name: value}); the newest one seen wins."""
+    now = time.time()
+    with _book_lock:
+        load_bfv_book()
+        for name, value in values.items():
+            if value > 0:
+                key = name.strip().lower()
+                ADS_VALUES[key], _book_at[key] = int(value), now
+        if not values or (not force_save and now - _book["saved"] < 15):
+            return      # live polling: don't rewrite the file many times a second
+        _book["saved"] = now
+        try:
+            BOOK_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = BOOK_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps({n: [v, _book_at.get(n, now)] for n, v in ADS_VALUES.items()}), encoding="utf-8")
+            tmp.replace(BOOK_PATH)
+        except OSError as exc:
+            logger.warning("could not save BFV prices: %s", exc)
+
+
+def listing_values(listings: list[dict]) -> dict[str, int]:
+    """{item name: value} from raw v2 listings."""
+    out: dict[str, int] = {}
+    for ad in listings:
+        for it in (*(ad.get("gives") or []), *(ad.get("wants") or [])):
+            try:
+                mid = int(float(it.get("mid")))
+            except (TypeError, ValueError):
+                continue
+            name = (it.get("name") or "").strip().lower()
+            if mid > 0 and name:
+                perm = str(it.get("valueKey") or "").lower().startswith("permanent")
+                out[name if not perm or name.startswith("permanent ") else f"permanent {name}"] = mid
+    return out
+
+
+def import_bfv_page(page: str) -> int:
+    """Load prices from a copy of the value-list page the user saved in their browser."""
+    values = _table_values(parse_bfv_value_list(page))
+    record_bfv_values(values, force_save=True)
+    return len(values)
+
+
+def _table_values(table: dict[str, dict]) -> dict[str, int]:
+    out = {n: e["reg"] for n, e in table.items() if e["reg"] > 0}
+    out.update({f"permanent {n}": e["perm"] for n, e in table.items() if e["perm"] > 0})
+    return out
 
 
 def get_reference() -> str:
@@ -254,15 +330,7 @@ def _seed_ads_values() -> None:
     try:
         d = httpx.get(f"{BFV_URL}/api/v2/games/bloxfruits/listings", params={"sort": "newest", "limit": 50},
                       headers=_PAGE_HEADERS, timeout=8.0).raise_for_status().json()
-        for l in d.get("listings") or []:
-            for it in (*(l.get("gives") or []), *(l.get("wants") or [])):
-                try:
-                    mid = int(float(it.get("mid")))
-                except (TypeError, ValueError):
-                    continue
-                if mid > 0 and it.get("name"):
-                    perm = str(it.get("valueKey") or "").lower().startswith("permanent")
-                    ADS_VALUES[("permanent " if perm else "") + it["name"].strip().lower()] = mid
+        record_bfv_values(listing_values(d.get("listings") or []))
     except Exception as exc:
         logger.warning("BFV open listings unavailable: %s", exc)
 
@@ -280,6 +348,7 @@ def fetch_bfv_table(force: bool = False) -> BfvPageTable:
         try:
             response = httpx.get(f"{BFV_URL}/value-list", headers=_PAGE_HEADERS, timeout=8.0, follow_redirects=True)
             table = BfvPageTable(parse_bfv_value_list(response.raise_for_status().text))
+            record_bfv_values(_table_values(table), force_save=True)
         except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
             logger.warning("BFV public value list unavailable (%s) - using the values on the site's open trade ads", exc)
             _list_blocked["until"] = time.monotonic() + 600   # its browser check: retry in 10 minutes, not every scan
@@ -303,8 +372,17 @@ def bfv_value(name: str, table: dict[str, dict]) -> tuple[int, int | None]:
             form = "perm" if perm and key != lower else "reg"
             if entry[form] > 0:
                 return entry[form], entry[f"{form}_demand"]
-    v = ADS_VALUES.get(lower, 0)
-    return (v, None) if v > 0 else (0, None)
+    load_bfv_book()
+    for key in dict.fromkeys(keys):
+        v = ADS_VALUES.get(key if key == lower or not perm else f"permanent {key}", 0)
+        if v > 0:
+            return v, None
+    # same item, different punctuation: "Hellfire Gas" / "Hellfire (Gas)"
+    wanted = {_norm(k if k == lower or not perm else f"permanent {k}") for k in keys}
+    for key, v in list(ADS_VALUES.items()):
+        if v > 0 and _norm(key) in wanted:
+            return v, None
+    return 0, None
 
 
 def apply_reference(listings: list[Listing], reference: str, table: dict[str, dict] | None = None) -> list[Listing]:

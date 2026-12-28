@@ -46,6 +46,17 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _private_price_book(tmp_path, monkeypatch):
+    """Tests must neither read nor write the app's real saved prices."""
+    from blox_trade_finder.core import reference as ref
+    monkeypatch.setattr(ref, "BOOK_PATH", tmp_path / "bfv_values.json")
+    monkeypatch.setattr(ref, "_book", {"loaded": False, "saved": 0.0})
+    ref.ADS_VALUES.clear(); ref._book_at.clear()
+    yield
+    ref.ADS_VALUES.clear(); ref._book_at.clear()
+
+
+@pytest.fixture(autouse=True)
 def _gamersberg_reference():
     """Most tests were written when Gamersberg was the reference site. Pin it so they keep testing the
     same maths; tests of the new default (bloxfruitsvalues.com) set it themselves."""

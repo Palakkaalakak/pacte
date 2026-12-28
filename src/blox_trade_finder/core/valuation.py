@@ -90,7 +90,7 @@ def value_inventory(
         if unit <= 0 and basis == BFV:
             # bloxfruitsvalues.com chosen but it gave no number: don't pass off other sites' prices
             # as its own; leave the item unpriced and say why.
-            note = bfv_status(name) or "not on bloxfruitsvalues.com"
+            note = bfv_status(name) or "no bloxfruitsvalues.com price seen yet"
         elif unit <= 0 and any(v > 0 for v in merged_values.values()):
             # The chosen source has no number for this item: fall back to the mean of the sources
             # that do price it, rather than counting a real item as 0.
