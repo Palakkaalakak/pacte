@@ -32,3 +32,11 @@ def test_import_saved_value_list_page():
     assert ref.bfv_value("Portal", {})[0] == 10_000_000
     assert ref.bfv_value("Permanent Portal", {})[0] == 2_400_000_000
     assert ref.import_bfv_page("<title>Making sure you're human</title>") == 0
+
+
+def test_collect_keeps_reading_until_every_item_is_priced(monkeypatch):
+    feeds = iter([{"venom": 120}, {"shadow": 6}])
+    monkeypatch.setattr(ref, "fetch_bfv_table", lambda: {})
+    monkeypatch.setattr(ref, "_seed_ads_values", lambda: ref.record_bfv_values(next(feeds)))
+    monkeypatch.setattr(ref.time, "sleep", lambda s: None)
+    assert ref.collect_bfv_values(["Venom", "Shadow"]) == []

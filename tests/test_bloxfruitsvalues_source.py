@@ -33,7 +33,10 @@ def mock_feed(monkeypatch):
         def respond(request):
             calls.append(request)
             assert request.url.path == LISTINGS_PATH
-            assert dict(request.url.params) == {"sort": "newest", "limit": "50"}
+            params = dict(request.url.params)
+            fresh = datetime.fromisoformat(params.pop("fresh").replace("Z", "+00:00"))
+            assert fresh.second % 15 == 0 and abs(datetime.now(timezone.utc) - fresh) < timedelta(seconds=30)
+            assert params == {"sort": "newest", "limit": "50"}
             return httpx.Response(status, json=payload)
 
         def make_client(*args):

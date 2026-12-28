@@ -958,6 +958,10 @@ with st.expander("💰 Account value"):
                     )
                 # Kept apart from trade scans: shallow in time, so chains/arbitrage must not reuse it.
                 st.session_state["value_listings"] = (time.time(), _vres.listings, 1.0)
+                from blox_trade_finder.core.normalize import resolved_inventory_name
+                from blox_trade_finder.core.reference import collect_bfv_values
+                with st.spinner("Reading bloxfruitsvalues.com's live ads until every item has a price (up to 90s)..."):
+                    collect_bfv_values([resolved_inventory_name(e) for e in real_inventory.items])
             except Exception as exc:
                 st.error(t("scan_failed", error=f"{type(exc).__name__}: {exc}"))
         _aw = st.session_state.get("live_worker")  # the worker object is created further down the page
@@ -1009,6 +1013,9 @@ with st.expander("💰 Account value"):
             _unknown = [f"{r.name} ({r.note})" if r.note else r.name for r in _rows if not r.known]
             if _unknown:
                 st.warning("No value found for: " + ", ".join(_unknown) + " (counted as 0).")
+                if _av_basis == "bloxfruitsvalues":
+                    st.info("To price everything at once, open **💾 Load all bloxfruitsvalues.com prices** near the "
+                            "top of the page. Otherwise these fill in as scans see ads with them.")
 
 # -------------------------------------------------------------------- goals
 st.header(t("header_goals"))

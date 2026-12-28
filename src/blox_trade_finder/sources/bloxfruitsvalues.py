@@ -6,7 +6,7 @@ from typing import Callable
 
 import httpx
 
-from blox_trade_finder.core.reference import ALIASES, listing_values, record_bfv_values
+from blox_trade_finder.core.reference import ALIASES, feed_params, listing_values, record_bfv_values
 from blox_trade_finder.http_client import RateLimiter, make_client, request_with_retry
 from blox_trade_finder.sources.age import to_epoch
 from blox_trade_finder.sources.base import TradeSource
@@ -155,7 +155,7 @@ class BloxFruitsValuesSource(TradeSource):
         extra = {"timeout": timeout} if timeout is not None else {}
         resp = request_with_retry(
             self._client, "GET", LISTINGS_PATH,
-            params={"sort": "newest", "limit": V2_MAX_LIMIT},
+            params=feed_params(V2_MAX_LIMIT),
             rate_limiter=self._rate_limiter, **kw, **extra,
         )
         resp.raise_for_status()

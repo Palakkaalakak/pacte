@@ -97,6 +97,13 @@ def record_bfv_values(values: dict[str, int], force_save: bool = False) -> None:
             logger.warning("could not save BFV prices: %s", exc)
 
 
+def feed_params(limit: int = 50) -> dict:
+    """Query for the public listings feed. Without `fresh` (which the site's own page sends too) its
+    cache can repeat the same ads for minutes. Rounded to 15s so quick polling still uses the cache."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() // 15 * 15))
+    return {"sort": "newest", "limit": limit, "fresh": at}
+
+
 def listing_values(listings: list[dict]) -> dict[str, int]:
     """{item name: value} from raw v2 listings."""
     out: dict[str, int] = {}
@@ -111,6 +118,18 @@ def listing_values(listings: list[dict]) -> dict[str, int]:
                 perm = str(it.get("valueKey") or "").lower().startswith("permanent")
                 out[name if not perm or name.startswith("permanent ") else f"permanent {name}"] = mid
     return out
+
+
+def collect_bfv_values(names: list[str], seconds: float = 90) -> list[str]:
+    """Keep reading the live ads until every name has a price or time runs out; returns those without one."""
+    table = dict(fetch_bfv_table())
+    end = time.time() + seconds
+    while True:
+        missing = [n for n in names if bfv_value(n, table)[0] <= 0]
+        if not missing or time.time() + 15 > end:
+            return missing
+        time.sleep(15)
+        _seed_ads_values()
 
 
 def import_bfv_page(page: str) -> int:
@@ -324,11 +343,11 @@ _list_blocked = {"until": 0.0}
 def _seed_ads_values() -> None:
     """Fill ADS_VALUES from the site's open v2 listings feed (no browser check on it), so items
     still get bloxfruitsvalues.com values when its value-list page is blocked."""
-    if ADS_VALUES and time.time() - _ads_seed["at"] < 60:
+    if ADS_VALUES and time.time() - _ads_seed["at"] < 15:
         return
     _ads_seed["at"] = time.time()
     try:
-        d = httpx.get(f"{BFV_URL}/api/v2/games/bloxfruits/listings", params={"sort": "newest", "limit": 50},
+        d = httpx.get(f"{BFV_URL}/api/v2/games/bloxfruits/listings", params=feed_params(),
                       headers=_PAGE_HEADERS, timeout=8.0).raise_for_status().json()
         record_bfv_values(listing_values(d.get("listings") or []))
     except Exception as exc:
