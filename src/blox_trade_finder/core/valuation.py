@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from blox_trade_finder.core.arbitrage import MIN_CLASS_ITEMS, SITE_VALUE_KEYS, item_class
 from blox_trade_finder.core.normalize import resolved_inventory_name
-from blox_trade_finder.core.reference import BFV, bfv_status, bfv_value, fetch_bfv_table, get_reference
+from blox_trade_finder.core.reference import BFV, OLD_PRICE_DAYS, bfv_price_age_days, bfv_status, bfv_value, fetch_bfv_table, get_reference
 from blox_trade_finder.models import Catalog, Inventory
 
 BASES = ("gamersberg", "fruityblox", "bloxfruit")
@@ -87,6 +87,10 @@ def value_inventory(
         else:
             unit = item_unit_value(merged_values, basis) if (item or merged_values) else 0
         note = ""
+        if unit > 0 and basis == BFV and not dict.get(table, name.strip().lower()):
+            age = bfv_price_age_days(name)
+            if age is not None and age >= OLD_PRICE_DAYS:
+                note = f"last seen price, {age:.0f} days old"
         if unit <= 0 and basis == BFV:
             # bloxfruitsvalues.com chosen but it gave no number: don't pass off other sites' prices
             # as its own; leave the item unpriced and say why.

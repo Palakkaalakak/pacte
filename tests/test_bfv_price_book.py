@@ -18,9 +18,12 @@ def test_prices_survive_a_restart_and_match_name_variants():
     assert ref.bfv_value("Portal", {})[0] == 0      # a permanent price is never used for the regular item
 
 
-def test_old_prices_expire():
-    ref.BOOK_PATH.write_text(json.dumps({"dough": [30, time.time() - ref.BOOK_MAX_AGE - 1], "venom": [120, time.time()]}))
-    assert ref.bfv_value("Dough", {})[0] == 0
+def test_blocked_site_keeps_last_known_prices_and_newest_file_wins():
+    now, day = time.time(), 86400
+    ref.STARTER_PATH.write_text(json.dumps({"dough": [30, now - 30 * day], "venom": [100, now - 5 * day]}))
+    ref.BOOK_PATH.write_text(json.dumps({"venom": [120, now]}))
+    assert ref.bfv_value("Dough", {})[0] == 30
+    assert round(ref.bfv_price_age_days("Dough")) == 30     # so the app can flag it as old
     assert ref.bfv_value("Venom", {})[0] == 120
 
 
@@ -40,3 +43,13 @@ def test_collect_keeps_reading_until_every_item_is_priced(monkeypatch):
     monkeypatch.setattr(ref, "_seed_ads_values", lambda: ref.record_bfv_values(next(feeds)))
     monkeypatch.setattr(ref.time, "sleep", lambda s: None)
     assert ref.collect_bfv_values(["Venom", "Shadow"]) == []
+
+
+def test_import_reads_drawn_cards_item_pages_and_reordered_names():
+    card = ('<span data-slot="one-line-name" title="Diamond (Rose Quartz)"><span>x</span></span>'
+            '<span data-testid="list-reading" data-value="180M">180M</span>')
+    assert ref.import_bfv_page(card) == 1
+    assert ref.bfv_value("Rose Quartz Diamond", {})[0] == 180_000_000
+    item = "<title>Emerald Diamond Value in Blox Fruits: 150M</title>"
+    assert ref.import_bfv_page(item) == 1
+    assert ref.bfv_value("Emerald Diamond", {})[0] == 150_000_000

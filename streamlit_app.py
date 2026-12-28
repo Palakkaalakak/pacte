@@ -761,15 +761,19 @@ with st.expander("💾 Load all bloxfruitsvalues.com prices (use this if items s
     from blox_trade_finder.core.reference import ADS_VALUES, import_bfv_page, load_bfv_book
     st.markdown("The site blocks apps from its price list, but not you. Open "
                 "[its value list](https://bloxfruitsvalues.com/value-list), press **Ctrl+S**, then drop the "
-                "saved .html file here. Prices are kept for 7 days and newer ones from live ads replace them.")
-    _vl_file = st.file_uploader("Saved value-list page", type=["html", "htm"], key="bfv_page")
-    if _vl_file is not None and st.session_state.get("_bfv_page_id") != _vl_file.file_id:
-        _vl_n = import_bfv_page(_vl_file.getvalue().decode("utf-8", "replace"))
-        st.session_state["_bfv_page_id"] = _vl_file.file_id
-        if _vl_n:
-            st.success(f"Loaded {_vl_n} prices.")
+                "saved .html file here. Newer prices from live ads replace them automatically.")
+    st.caption("Scroll to the bottom of the list before saving. For a single missing item, save that item's "
+               "own page instead. You can drop several files at once.")
+    _vl_files = st.file_uploader("Saved value-list or item pages", type=["html", "htm"], key="bfv_page",
+                                 accept_multiple_files=True)
+    _vl_done = st.session_state.setdefault("_bfv_page_ids", {})
+    for _vf in _vl_files or []:
+        if _vf.file_id not in _vl_done:
+            _vl_done[_vf.file_id] = import_bfv_page(_vf.getvalue().decode("utf-8", "replace"))
+        if _vl_done[_vf.file_id]:
+            st.success(f"{_vf.name}: read {_vl_done[_vf.file_id]} price(s).")
         else:
-            st.error("No prices found in that file. Make sure the list had finished loading before you saved it.")
+            st.error(f"{_vf.name}: no prices found in this file.")
     load_bfv_book()
     st.caption(f"{len(ADS_VALUES)} bloxfruitsvalues.com prices saved.")
 set_reference(reference)
@@ -1014,6 +1018,10 @@ with st.expander("💰 Account value"):
             if _unknown:
                 st.warning("No value found for: " + ", ".join(_unknown) + " (counted as 0).")
                 if _av_basis == "bloxfruitsvalues":
+                    from blox_trade_finder.core.reference import bfv_item_url
+                    st.markdown("Still missing - open the item, press **Ctrl+S**, and drop the file in the "
+                                "price box at the top: " + " · ".join(
+                                    f"[{r.name}]({bfv_item_url(r.name)})" for r in _rows if not r.known))
                     st.info("To price everything at once, open **💾 Load all bloxfruitsvalues.com prices** near the "
                             "top of the page. Otherwise these fill in as scans see ads with them.")
 

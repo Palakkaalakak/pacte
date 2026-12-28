@@ -51,29 +51,37 @@ _current = DEFAULT_REFERENCE
 ADS_VALUES: dict[str, int] = {}
 # Every price seen is also saved with its date, so blocked pages and restarts don't lose it.
 BOOK_PATH = CACHE_DIR / "bfv_values.json"
-BOOK_MAX_AGE = 7 * 86400
+STARTER_PATH = CACHE_DIR.parent / "config" / "bfv_values.json"
+OLD_PRICE_DAYS = 7      # older than this gets flagged in the app
 _book_at: dict[str, float] = {}
 _book = {"loaded": False, "saved": 0.0}
 _book_lock = threading.RLock()
 
 
 def load_bfv_book() -> None:
-    """Load saved prices once per process and drop the ones older than BOOK_MAX_AGE."""
+    """Load saved prices once per process: the app's own file plus the starter set shipped with it,
+    newest price per item. Old prices are kept (see `bfv_price_age_days`), since a last known price
+    beats none when the site is blocking us."""
     with _book_lock:
-        if not _book["loaded"]:
-            _book["loaded"] = True
+        if _book["loaded"]:
+            return
+        _book["loaded"] = True
+        for path in (BOOK_PATH, STARTER_PATH):
             try:
-                for name, (value, at) in json.loads(BOOK_PATH.read_text(encoding="utf-8")).items():
-                    if value > 0 and name not in ADS_VALUES:
+                for name, (value, at) in json.loads(path.read_text(encoding="utf-8")).items():
+                    if value > 0 and float(at) > _book_at.get(name, 0.0):
                         ADS_VALUES[name], _book_at[name] = int(value), float(at)
             except FileNotFoundError:
                 pass
             except (OSError, ValueError, TypeError, AttributeError) as exc:
-                logger.warning("saved BFV prices unreadable: %s", exc)
-        cutoff = time.time() - BOOK_MAX_AGE
-        for name in [n for n, at in _book_at.items() if at < cutoff]:
-            ADS_VALUES.pop(name, None)
-            _book_at.pop(name, None)
+                logger.warning("saved BFV prices unreadable (%s): %s", path.name, exc)
+
+
+def bfv_price_age_days(name: str) -> float | None:
+    """How old the saved price used for `name` is, in days (None = no saved price)."""
+    load_bfv_book()
+    key = _saved_key(name)
+    return None if key is None else max(0.0, time.time() - _book_at.get(key, time.time())) / 86400
 
 
 def record_bfv_values(values: dict[str, int], force_save: bool = False) -> None:
@@ -134,9 +142,37 @@ def collect_bfv_values(names: list[str], seconds: float = 90) -> list[str]:
 
 def import_bfv_page(page: str) -> int:
     """Load prices from a copy of the value-list page the user saved in their browser."""
-    values = _table_values(parse_bfv_value_list(page))
+    """Accepts a saved value list (embedded data and/or the cards on screen) or a single item page."""
+    values = parse_bfv_cards(page)
+    values.update(_table_values(parse_bfv_value_list(page)))
+    if not values:
+        item = parse_bfv_item_page(page)
+        if item and item["name"]:
+            values = _table_values({item["name"].lower(): item})
     record_bfv_values(values, force_save=True)
     return len(values)
+
+
+def parse_bfv_cards(page: str) -> dict[str, int]:
+    """Read the value cards as the browser drew them: a list saved with Ctrl+S after scrolling keeps
+    cards that were loaded later and so are not in the page's embedded data."""
+    out: dict[str, int] = {}
+    body = re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.S | re.I)
+    for card in re.split(r'data-slot="one-line-name"', body)[1:]:
+        name = re.match(r'[^>]*?title="([^"]+)"', card)
+        value = re.search(r'data-testid="list-reading"[^>]*?data-value="' + _NUM_RE + '"', card, re.I)
+        if name and value and _parse_value(*value.groups()) > 0:
+            out[_html.unescape(name.group(1)).strip().lower()] = _parse_value(*value.groups())
+    return out
+
+
+def bfv_item_url(name: str) -> str:
+    base = re.sub(r"^permanent\s+", "", name.strip(), flags=re.I)
+    return f"{BFV_URL}/items/{_slug(ALIASES.get(base.lower(), base))}"
+
+
+def _words(name: str) -> tuple[str, ...]:
+    return tuple(sorted(re.findall(r"[a-z0-9]+", name.lower())))
 
 
 def _table_values(table: dict[str, dict]) -> dict[str, int]:
@@ -379,6 +415,25 @@ def fetch_bfv_table(force: bool = False) -> BfvPageTable:
         return table
 
 
+def _saved_key(name: str) -> str | None:
+    """The saved-price key for `name`, trying its aliases, then ignoring punctuation
+    ("Hellfire Gas" / "Hellfire (Gas)")."""
+    lower = name.strip().lower()
+    pre = "permanent " if lower.startswith("permanent ") else ""
+    base = lower[len(pre):]
+    keys = [pre + ALIASES.get(base, base), lower, pre + _OLD_ALIASES.get(base, base)]
+    for key in keys:
+        if ADS_VALUES.get(key, 0) > 0:
+            return key
+    priced = [k for k, v in list(ADS_VALUES.items()) if v > 0]
+    wanted = {_norm(k) for k in keys}
+    hit = next((k for k in priced if _norm(k) in wanted), None)
+    if hit:
+        return hit
+    words = {_words(k) for k in keys}      # same words, other order: "Diamond (Rose Quartz)"
+    return next((k for k in priced if _words(k) in words), None)
+
+
 def bfv_value(name: str, table: dict[str, dict]) -> tuple[int, int | None]:
     """(value, demand) bloxfruitsvalues.com gives the item `name`, or (0, None) if it has no number."""
     lower = name.strip().lower()
@@ -392,16 +447,8 @@ def bfv_value(name: str, table: dict[str, dict]) -> tuple[int, int | None]:
             if entry[form] > 0:
                 return entry[form], entry[f"{form}_demand"]
     load_bfv_book()
-    for key in dict.fromkeys(keys):
-        v = ADS_VALUES.get(key if key == lower or not perm else f"permanent {key}", 0)
-        if v > 0:
-            return v, None
-    # same item, different punctuation: "Hellfire Gas" / "Hellfire (Gas)"
-    wanted = {_norm(k if k == lower or not perm else f"permanent {k}") for k in keys}
-    for key, v in list(ADS_VALUES.items()):
-        if v > 0 and _norm(key) in wanted:
-            return v, None
-    return 0, None
+    key = _saved_key(name)
+    return (ADS_VALUES[key], None) if key else (0, None)
 
 
 def apply_reference(listings: list[Listing], reference: str, table: dict[str, dict] | None = None) -> list[Listing]:
